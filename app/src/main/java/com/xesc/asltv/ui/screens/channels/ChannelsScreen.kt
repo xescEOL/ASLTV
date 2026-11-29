@@ -34,6 +34,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
@@ -58,32 +59,59 @@ import com.xesc.asltv.utils.FlagHelper
 import java.text.SimpleDateFormat
 import java.util.*
 
+/**
+ * Pantalla principal de l'aplicació que mostra la llista de canals organitzada per categories.
+ * Gestiona la navegació cap al reproductor, el diàleg de fonts (mirrors) i les actualitzacions d'app.
+ *
+ * @param navController Controlador de navegació de Jetpack Compose.
+ * @param isTV Indica si l'aplicació s'està executant en una Android TV per adaptar la UI.
+ */
 @Composable
 fun ChannelsScreen(navController: NavHostController, isTV: Boolean) {
     val viewModel: ChannelsViewModel = hiltViewModel()
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
 
+    // Gestió dels esdeveniments de navegació (IPTV interna vs AceStream externa)
     LaunchedEffect(Unit) {
         viewModel.navigationEvents.collect { navEvent ->
             val url = navEvent.url
             val name = navEvent.name
             val logo = navEvent.logo
-            
-            // Naveguem al reproductor integrat per a TOTES les fonts (inclòs AceStream)
-            // per assegurar que es visualitzi la nostra UI (TopBar, Logo, etc.)
-            navController.navigate(Screen.Player.createRoute(url, name, logo)) {
-                // Evitem acumular pantalles del reproductor al backstack
-                popUpTo(Screen.Channels.route) {
-                    saveState = true
+            val cleanUrl = url.trim()
+            val isAceStream = cleanUrl.startsWith("acestream://", ignoreCase = true) ||
+                    (cleanUrl.length == 40 && cleanUrl.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' })
+
+            if (!isAceStream) {
+                // Reproducció IPTV mitjançant el reproductor intern de l'app
+                navController.navigate(Screen.Player.createRoute(url, name, logo)) {
+                    popUpTo(Screen.Channels.route) {
+                        saveState = true
+                    }
+                    launchSingleTop = true
                 }
-                launchSingleTop = true
+            } else {
+                // Reproducció AceStream mitjançant una aplicació externa (ex: AceStream Engine)
+                val intentUrl = if (cleanUrl.length == 40 && !cleanUrl.contains("://")) {
+                    "acestream://$cleanUrl"
+                } else {
+                    cleanUrl
+                }
+                try {
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse(intentUrl))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                } catch (_: Exception) {
+                    Toast.makeText(context, "No s'ha pogut obrir AceStream. Està instal·lat?", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
 
     var lastBackPressTime by remember { mutableLongStateOf(0L) }
 
+    // Gestió del botó "Enrere": primer surt de la categoria, després demana confirmació per sortir
     BackHandler {
         if (uiState.selectedGroup != null) {
             viewModel.clearGroup()
@@ -107,12 +135,14 @@ fun ChannelsScreen(navController: NavHostController, isTV: Boolean) {
             label = "screen_transition"
         ) { selectedGroup ->
             if (selectedGroup == null) {
+                // Vista inicial: llista de categories (grups)
                 HomeView(
                     groups = uiState.groups,
                     bannerImage = uiState.bannerImage,
                     onGroupSelected = viewModel::selectGroup
                 )
             } else {
+                // Vista detallada: canals de la categoria seleccionada
                 ChannelsView(
                     groupName = selectedGroup,
                     groups = uiState.groups,
@@ -128,19 +158,20 @@ fun ChannelsScreen(navController: NavHostController, isTV: Boolean) {
         }
     }
 
+    // Diàleg per triar entre diferents fonts (mirrors) d'un mateix canal
     if (uiState.showMirrorDialog) {
         MirrorDialog(
             mirrorGroup = com.xesc.asltv.data.model.MirrorGroup(uiState.currentMirrors),
-            onSelect = { url, name -> 
+            onSelect = { url -> 
                 viewModel.dismissMirrors()
-                val logo = uiState.focusedChannel?.image
-                viewModel.playChannel(url, name, logo)
+                val mirrorName = uiState.currentMirrors.find { it.url == url }?.name ?: uiState.focusedChannel?.name
+                viewModel.playChannel(url, mirrorName)
             },
             onDismiss = viewModel::dismissMirrors
         )
     }
 
-    // App Update Dialog
+    // Diàleg d'actualització de l'aplicació
     uiState.appUpdate?.let { appUpdate ->
         AppUpdateDialog(
             newVersion = appUpdate.version,
@@ -155,6 +186,9 @@ fun ChannelsScreen(navController: NavHostController, isTV: Boolean) {
     }
 }
 
+/**
+ * Vista inicial que mostra les categories disponibles i un banner publicitari o decoratiu.
+ */
 @Composable
 private fun HomeView(
     groups: List<Pair<Group, List<MirrorGroup>>>,
@@ -258,6 +292,9 @@ private fun HomeView(
     }
 }
 
+/**
+ * Component visual que representa una categoria a la pantalla d'inici.
+ */
 @Composable
 private fun CategoryBanner(
     group: Group,
@@ -350,6 +387,9 @@ private fun CategoryBanner(
     }
 }
 
+/**
+ * Vista que mostra els canals d'una categoria específica, incloent-hi una barra lateral amb l'EPG.
+ */
 @Composable
 private fun ChannelsView(
     groupName: String,
@@ -365,6 +405,10 @@ private fun ChannelsView(
     val firstItemFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
     var hasRequestedInitialFocus by remember(groupName) { mutableStateOf(false) }
 
+    val backInteractionSource = remember { MutableInteractionSource() }
+    val isBackFocused by backInteractionSource.collectIsFocusedAsState()
+    val backScale by animateFloatAsState(if (isBackFocused) 1.1f else 1f, label = "backScale")
+
     Column(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
@@ -378,18 +422,28 @@ private fun ChannelsView(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                IconButton(
-                    onClick = onBack,
+                Box(
                     modifier = Modifier
                         .size(38.dp)
+                        .graphicsLayer(scaleX = backScale, scaleY = backScale)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(SurfaceCard)
-                        .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
+                        .background(if (isBackFocused) Color.White else SurfaceCard)
+                        .border(
+                            if (isBackFocused) 2.dp else 1.dp,
+                            if (isBackFocused) AccentGold else CardBorder,
+                            RoundedCornerShape(10.dp)
+                        )
+                        .clickable(
+                            interactionSource = backInteractionSource,
+                            indication = null,
+                            onClick = onBack
+                        ),
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         Icons.Default.ArrowBack,
-                        contentDescription = "Volver",
-                        tint = Color.White,
+                        contentDescription = "Torna",
+                        tint = if (isBackFocused) Color.Black else Color.White,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -409,26 +463,42 @@ private fun ChannelsView(
             ) {
                 items(groups, key = { it.first.name }) { (group, _) ->
                     val isSelected = group.name == groupName
+                    val interactionSource = remember { MutableInteractionSource() }
+                    val isFocused by interactionSource.collectIsFocusedAsState()
+                    val scale by animateFloatAsState(if (isFocused) 1.05f else 1f, label = "groupScale")
+
                     Box(
                         modifier = Modifier
+                            .graphicsLayer(scaleX = scale, scaleY = scale)
                             .clip(RoundedCornerShape(20.dp))
                             .background(
-                                if (isSelected) AccentGold
-                                else SurfaceCard
+                                when {
+                                    isFocused -> Color.White
+                                    isSelected -> AccentGold
+                                    else -> SurfaceCard
+                                }
                             )
                             .border(
-                                1.dp,
-                                if (isSelected) AccentGold else CardBorder,
+                                if (isFocused) 2.dp else 1.dp,
+                                if (isFocused) AccentGold else if (isSelected) AccentGold else CardBorder,
                                 RoundedCornerShape(20.dp)
                             )
-                            .clickable { onGroupSelected(group.name) }
+                            .clickable(
+                                interactionSource = interactionSource,
+                                indication = null,
+                                onClick = { onGroupSelected(group.name) }
+                            )
                             .padding(horizontal = 16.dp, vertical = 7.dp)
                     ) {
                         Text(
                             text = group.name,
                             fontSize = 12.sp,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                            color = if (isSelected) Color.Black else TextSecondary
+                            fontWeight = if (isSelected || isFocused) FontWeight.Bold else FontWeight.Normal,
+                            color = when {
+                                isFocused -> Color.Black
+                                isSelected -> Color.Black
+                                else -> TextSecondary
+                            }
                         )
                     }
                 }
@@ -524,6 +594,9 @@ private fun ChannelsView(
     }
 }
 
+/**
+ * Barra lateral que mostra la programació (EPG) detallada del canal que té el focus actualment.
+ */
 @Composable
 private fun ChannelEpgSidebar(
     focusedChannel: MirrorGroup?,
@@ -531,7 +604,7 @@ private fun ChannelEpgSidebar(
 ) {
     val scrollState = rememberLazyListState()
     
-    // Reset scroll when channel changes
+    // Reinicia el scroll quan canvia el canal enfocat
     LaunchedEffect(focusedChannel?.name) {
         scrollState.scrollToItem(0)
     }
@@ -595,6 +668,9 @@ private fun ChannelEpgSidebar(
     }
 }
 
+/**
+ * Representa un programa individual dins de la llista de programació (EPG) lateral.
+ */
 @Composable
 private fun EpgSidebarItem(program: EpgProgramEntity, isCurrent: Boolean) {
     val timeFormat = remember {
@@ -659,6 +735,10 @@ private fun EpgSidebarItem(program: EpgProgramEntity, isCurrent: Boolean) {
     }
 }
 
+/**
+ * Targeta que representa un canal individual a la graella.
+ * Mostra el logotip, el nom i el programa que s'està emetent actualment.
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChannelCard(

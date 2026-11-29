@@ -15,19 +15,39 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -38,6 +58,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -48,9 +69,16 @@ import com.xesc.asltv.MainActivity
 import com.xesc.asltv.ui.themes.AccentGold
 import kotlinx.coroutines.delay
 
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-
+/**
+ * Pantalla principal del reproductor de vídeo i àudio.
+ * Gestiona la visualització del contingut, els controls de reproducció,
+ * la llista de canals i la selecció de pistes d'àudio amb retard.
+ *
+ * @param url URL del contingut a reproduir.
+ * @param initialName Nom inicial del canal (opcional, per quan no ve d'una llista).
+ * @param initialLogo Logo inicial del canal (opcional).
+ * @param onBack Callback per quan l'usuari vol tancar el reproductor.
+ */
 @OptIn(UnstableApi::class)
 @Composable
 fun PlayerScreen(
@@ -59,6 +87,7 @@ fun PlayerScreen(
     initialLogo: String? = null,
     onBack: () -> Unit
 ) {
+    // --- ESTAT I VIEWMODEL ---
     val viewModel: PlayerViewModel = hiltViewModel()
     val player by viewModel.player.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
@@ -66,22 +95,28 @@ fun PlayerScreen(
     val playlistChannels by viewModel.playlistChannels.collectAsState()
     val currentChannelIndex by viewModel.currentChannelIndex.collectAsState()
     val isAudioOnly by viewModel.isAudioOnly.collectAsState()
+    val showDelaySelector by viewModel.showDelaySelector.collectAsState()
+    val delayCountdown by viewModel.delayCountdown.collectAsState()
 
+    // Estat de la UI local
     var showAudioTracks by remember { mutableStateOf(false) }
     var showPlaylist by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
     var interactionCount by remember { mutableIntStateOf(0) }
 
+    // Gestió del focus per a TV
     val backButtonFocusRequester = remember { FocusRequester() }
     val playlistFocusRequester = remember { FocusRequester() }
 
-    // Lògica per obtenir el canal actual i les seves dades
+    // --- LÒGICA DE DADES ---
+    // Determina el canal actual de la llista si existeix
     val currentChannel = remember(currentChannelIndex, playlistChannels) {
         if (currentChannelIndex != -1 && currentChannelIndex < playlistChannels.size) {
             playlistChannels[currentChannelIndex]
         } else null
     }
 
+    // Decodifica i obté el nom visible del canal
     val currentChannelName = remember(currentChannel, initialName, player) {
         currentChannel?.name ?: run {
             try {
@@ -89,9 +124,10 @@ fun PlayerScreen(
             } catch (_: Exception) {
                 initialName
             }
-        } ?: player?.currentMediaItem?.localConfiguration?.uri?.lastPathSegment ?: ""
+        } ?: player?.currentMediaItem?.localConfiguration?.uri?.lastPathSegment ?: "ASLTV"
     }
 
+    // Decodifica i obté el logotip del canal
     val currentChannelLogo = remember(currentChannel, initialLogo) {
         currentChannel?.logo ?: run {
             try {
@@ -102,27 +138,33 @@ fun PlayerScreen(
         }
     }
 
-    BackHandler(showPlaylist || showAudioTracks) {
+    // --- EFECTES I GESTIÓ D'EVENTS ---
+    // Handler per al botó enrere físic (comandament TV)
+    BackHandler(showPlaylist || showAudioTracks || showDelaySelector) {
         if (showPlaylist) {
             showPlaylist = false
             controlsVisible = true
-        } else if (showAudioTracks) {
+        } else if (showAudioTracks || showDelaySelector) {
             showAudioTracks = false
+            viewModel.setShowDelaySelector(false)
             controlsVisible = true
         }
     }
 
+    // Inicialització del reproductor
     LaunchedEffect(url) {
         viewModel.preparePlayer(url)
     }
 
-    LaunchedEffect(controlsVisible, showAudioTracks, showPlaylist, interactionCount) {
-        if (controlsVisible && !showAudioTracks && !showPlaylist) {
+    // Auto-ocultació dels controls després de 5 segons d'inactivitat
+    LaunchedEffect(controlsVisible, showAudioTracks, showPlaylist, showDelaySelector, interactionCount) {
+        if (controlsVisible && !showAudioTracks && !showPlaylist && !showDelaySelector) {
             delay(5000)
             controlsVisible = false
         }
     }
 
+    // Gestió del focus automàtic quan es mostren els controls
     LaunchedEffect(controlsVisible) {
         if (controlsVisible && !showAudioTracks && !showPlaylist) {
             delay(200)
@@ -132,6 +174,7 @@ fun PlayerScreen(
         }
     }
 
+    // Focus automàtic a la llista de canals quan s'obre
     LaunchedEffect(showPlaylist) {
         if (showPlaylist) {
             delay(200)
@@ -141,6 +184,7 @@ fun PlayerScreen(
         }
     }
 
+    // Mostra la llista de canals automàticament si és una llista IPTV
     LaunchedEffect(playlistChannels) {
         if (playlistChannels.isNotEmpty() && !showPlaylist) {
             showPlaylist = true
@@ -148,6 +192,7 @@ fun PlayerScreen(
         }
     }
 
+    // Neteja del reproductor en tancar la pantalla
     DisposableEffect(Unit) {
         onDispose {
             viewModel.releasePlayer()
@@ -155,6 +200,7 @@ fun PlayerScreen(
         }
     }
 
+    // --- INTERFÍCIE D'USUARI ---
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -174,6 +220,7 @@ fun PlayerScreen(
     ) {
         Row(modifier = Modifier.fillMaxSize()) {
             Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                // Vista del reproductor Media3
                 AndroidView(
                     factory = { ctx ->
                         PlayerView(ctx).apply {
@@ -192,6 +239,7 @@ fun PlayerScreen(
                     modifier = Modifier.fillMaxSize()
                 )
 
+                // Pantalla alternativa per a reproducció només d'àudio (ràdios)
                 if (isAudioOnly) {
                     Box(
                         modifier = Modifier
@@ -222,14 +270,14 @@ fun PlayerScreen(
                                 color = Color.White,
                                 fontSize = 22.sp,
                                 fontWeight = FontWeight.Bold,
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                textAlign = TextAlign.Center,
                                 modifier = Modifier.padding(horizontal = 40.dp)
                             )
                         }
                     }
                 }
-
-                // Overlay de carga y errores
+                val isAdjustingDelay by viewModel.isAdjustingDelay.collectAsState()
+                // Overlay d'estats: Càrrega, Retard i Errors
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     if (isLoading) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -243,14 +291,74 @@ fun PlayerScreen(
                             )
                         }
                     }
-                    
+
+                    // Indicador de compte enrere pel retard d'àudio
+                    delayCountdown?.let { seconds ->
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.6f),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 40.dp, bottom = 40.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Timer,
+                                    contentDescription = null,
+                                    tint = AccentGold,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    "Ajustant retard: ${seconds}s",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+
+                    if (isAdjustingDelay) {
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.6f),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 40.dp, bottom = 40.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Timer,
+                                    contentDescription = null,
+                                    tint = AccentGold,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    "Reajustant retard...",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+
+                    // Missatge d'error de reproducció
                     playbackError?.let { error ->
                         var showError by remember(error) { mutableStateOf(false) }
                         LaunchedEffect(error) {
                             delay(5000)
                             showError = true
                         }
-                        
+
                         if (showError) {
                             Surface(
                                 color = Color.Black.copy(alpha = 0.7f),
@@ -268,6 +376,7 @@ fun PlayerScreen(
                     }
                 }
 
+                // Capa interactiva per mostrar/ocultar controls
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -297,7 +406,7 @@ fun PlayerScreen(
                                 PlayerIconButton(
                                     onClick = onBack,
                                     icon = Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = "Back",
+                                    contentDescription = "Torna a la pantalla anterior",
                                     modifier = Modifier.focusRequester(backButtonFocusRequester)
                                 )
 
@@ -348,7 +457,7 @@ fun PlayerScreen(
                                                 interactionCount++
                                             },
                                             icon = Icons.AutoMirrored.Filled.List,
-                                            contentDescription = "Llista de canals"
+                                            contentDescription = "Mostra la llista de canals"
                                         )
                                     }
 
@@ -359,7 +468,7 @@ fun PlayerScreen(
                                             interactionCount++
                                         },
                                         icon = if (MainActivity.isPlayerFullScreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                                        contentDescription = "Pantalla completa"
+                                        contentDescription = if (MainActivity.isPlayerFullScreen) "Surt de pantalla completa" else "Pantalla completa"
                                     )
 
                                     PlayerIconButton(
@@ -368,12 +477,13 @@ fun PlayerScreen(
                                             interactionCount++
                                         },
                                         icon = Icons.Default.AudioFile,
-                                        contentDescription = "Pistes d'àudio"
+                                        contentDescription = "Configuració d'àudio i retard"
                                     )
                                 }
                             }
 
-                            if (showAudioTracks) {
+                            // Selector d'àudio i retard (Part inferior)
+                            if (showAudioTracks || showDelaySelector) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -381,14 +491,27 @@ fun PlayerScreen(
                                         .background(Color.Black.copy(alpha = 0.85f))
                                         .padding(vertical = 32.dp)
                                 ) {
-                                    AudioTrackSelector(
-                                        viewModel = viewModel,
-                                        onSelect = {
-                                            showAudioTracks = false
-                                            controlsVisible = true
-                                            interactionCount++
-                                        }
-                                    )
+                                    if (showDelaySelector) {
+                                        AudioDelaySelector(
+                                            viewModel = viewModel,
+                                            onClose = {
+                                                viewModel.setShowDelaySelector(false)
+                                                showAudioTracks = false
+                                                controlsVisible = true
+                                            }
+                                        )
+                                    } else {
+                                        AudioTrackSelector(
+                                            viewModel = viewModel,
+                                            onSelect = {
+                                                if (!viewModel.showDelaySelector.value) {
+                                                    showAudioTracks = false
+                                                    controlsVisible = true
+                                                }
+                                                interactionCount++
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -396,6 +519,7 @@ fun PlayerScreen(
                 }
             }
 
+            // Panel Lateral: Llista de Canals (IPTV)
             if (showPlaylist && playlistChannels.isNotEmpty()) {
                 Box(
                     modifier = Modifier
@@ -417,10 +541,10 @@ fun PlayerScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             IconButton(onClick = { showPlaylist = false; controlsVisible = true }) {
-                                Icon(Icons.Default.Close, null, tint = Color.White)
+                                Icon(Icons.Default.Close, "Tanca la llista", tint = Color.White)
                             }
                         }
-                        
+
                         Spacer(Modifier.height(16.dp))
 
                         LazyColumn(
@@ -445,7 +569,7 @@ fun PlayerScreen(
                                 Surface(
                                     onClick = {
                                         viewModel.selectPlaylistChannel(index)
-                                        // No cerramos la lista para permitir navegación rápida
+                                        // Mantenim la llista oberta per a canvis ràpids
                                     },
                                     interactionSource = interactionSource,
                                     shape = RoundedCornerShape(8.dp),
@@ -491,6 +615,9 @@ fun PlayerScreen(
     }
 }
 
+/**
+ * Botó d'icona personalitzat per al reproductor, optimitzat per a TV amb estats de focus.
+ */
 @Composable
 fun PlayerIconButton(
     onClick: () -> Unit,
@@ -523,18 +650,127 @@ fun PlayerIconButton(
     }
 }
 
+/**
+ * Selector de retard d'àudio. Permet sincronitzar l'àudio amb la imatge (0-180 segons).
+ */
+@Composable
+fun AudioDelaySelector(
+    viewModel: PlayerViewModel,
+    onClose: () -> Unit
+) {
+    val currentDelay by viewModel.audioDelay.collectAsState()
+    val listState = rememberLazyListState()
+    val focusRequester = remember { FocusRequester() }
+
+    // Auto-scroll i focus a l'element seleccionat actualment
+    LaunchedEffect(currentDelay) {
+        delay(300)
+        if (currentDelay in 0..180) {
+            try {
+                listState.scrollToItem(currentDelay)
+                delay(100)
+                focusRequester.requestFocus()
+            } catch (_: Exception) {}
+        }
+    }
+
+    val currentAuxUrl = viewModel.audioTracks.collectAsState().value
+        .find { it.groupIndex == -2 && it.isSelected }?.label?.removeSuffix(" (Extern)")
+    val showDelaySelector by viewModel.showDelaySelector.collectAsState()
+    val selectorTitle = if (showDelaySelector) {
+        "RETARD DE L'ÀUDIO ${if (currentAuxUrl != null) "($currentAuxUrl)" else ""}"
+    } else {
+        "SELECCIONAR PISTA D'ÀUDIO"
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(20.dp)
+    ) {
+        Text(
+            text = selectorTitle,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+            color = AccentGold,
+            letterSpacing = 2.sp
+        )
+
+        LazyRow(
+            state = listState,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(horizontal = 32.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.height(80.dp)
+        ) {
+            items(181) { seconds ->
+                val isSelected = seconds == currentDelay
+                val interactionSource = remember { MutableInteractionSource() }
+                val isFocused by interactionSource.collectIsFocusedAsState()
+                val scale by animateFloatAsState(if (isFocused) 1.1f else 1f, label = "delayScale")
+
+                Surface(
+                    onClick = {
+                        viewModel.setAudioDelay(seconds)
+                        onClose()
+                    },
+                    interactionSource = interactionSource,
+                    shape = RoundedCornerShape(12.dp),
+                    color = when {
+                        isFocused -> Color.White
+                        isSelected -> AccentGold
+                        else -> Color.White.copy(alpha = 0.1f)
+                    },
+                    border = if (isFocused) BorderStroke(3.dp, AccentGold) else null,
+                    modifier = Modifier
+                        .size(height = 56.dp, width = 70.dp)
+                        .graphicsLayer(scaleX = scale, scaleY = scale)
+                        .then(if (seconds == currentDelay) Modifier.focusRequester(focusRequester) else Modifier)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "${seconds}s",
+                            color = if (isFocused || isSelected) Color.Black else Color.White,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
+        Text(
+            text = "Escolleix el retard per sincronitzar-lo amb la imatge.",
+            color = Color.White.copy(alpha = 0.6f),
+            fontSize = 12.sp
+        )
+    }
+}
+
+/**
+ * Selector de pistes d'àudio. Inclou pistes originals i ràdios externes.
+ */
 @Composable
 fun AudioTrackSelector(
     viewModel: PlayerViewModel,
     onSelect: () -> Unit
 ) {
     val tracks by viewModel.audioTracks.collectAsState()
+    val showDelaySelector by viewModel.showDelaySelector.collectAsState()
+    val currentAuxUrl = tracks.find { it.groupIndex == -2 && it.isSelected }?.label?.removeSuffix(" (Extern)")
+    val selectorTitle = if (showDelaySelector) {
+        "RETARD DE L'ÀUDIO ${if (currentAuxUrl != null) "($currentAuxUrl)" else ""}"
+    } else {
+        "SELECCIONAR PISTA D'ÀUDIO"
+    }
     val firstItemFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
         if (tracks.isNotEmpty()) {
             delay(200)
-            firstItemFocusRequester.requestFocus()
+            try {
+                firstItemFocusRequester.requestFocus()
+            } catch (_: Exception) {}
         }
     }
 
@@ -544,7 +780,7 @@ fun AudioTrackSelector(
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
         Text(
-            "SELECCIONAR PISTA D'ÀUDIO",
+            text = selectorTitle,
             fontSize = 14.sp,
             fontWeight = FontWeight.Bold,
             color = AccentGold,

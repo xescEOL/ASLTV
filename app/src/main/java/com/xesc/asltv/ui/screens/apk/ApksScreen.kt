@@ -24,6 +24,10 @@ import com.xesc.asltv.ui.components.*
 import com.xesc.asltv.ui.themes.*
 import com.xesc.asltv.utils.ApkInstaller
 
+/**
+ * Pantalla que gestiona la descàrrega i instal·lació d'aplicacions APK complementàries.
+ * Permet a l'usuari instal·lar motors AceStream o reproductors externs definits a la llista.
+ */
 @Composable
 fun ApksScreen(navController: NavHostController, isTV: Boolean) {
     val viewModel: ApksViewModel = hiltViewModel()
@@ -36,6 +40,7 @@ fun ApksScreen(navController: NavHostController, isTV: Boolean) {
             .background(BackgroundDark)
             .padding(horizontal = 24.dp, vertical = 24.dp)
     ) {
+        // Títol i descripció
         Text("Aplicacions", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White)
         Text(
             "Descarrega i instal·la els APK necessaris per reproduir canals",
@@ -43,62 +48,29 @@ fun ApksScreen(navController: NavHostController, isTV: Boolean) {
             modifier = Modifier.padding(bottom = 12.dp)
         )
 
+        // Botons per a la desinstal·lació ràpida de versions conflictives
         Row(
             modifier = Modifier.padding(bottom = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             SecondaryButton(
                 text = "Desinstal·lar AceStream Apk",
-                onClick = {
-                    try {
-                        val intent = Intent(Intent.ACTION_DELETE).apply {
-                            // Afegim el prefix package:
-                            data = Uri.parse("package:org.acestream.node.web")
-                            // Aquest flag és vital si el context no és l'activitat directament
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        context.startActivity(intent)
-                    } catch (e: Exception) {
-                        // Si falla, almenys veuràs el motiu al Logcat
-                        android.util.Log.e("APK_SCREEN", "Error al desinstal·lar: ${e.message}")
-                    }
-                },
+                onClick = { uninstallPackage(context, "org.acestream.node.web") },
                 icon = Icons.Default.Delete
             )
             SecondaryButton(
                 text = "Desinstal·lar AceStream PlayStore",
-                onClick = {
-                    try {
-                        val intent = Intent(Intent.ACTION_DELETE).apply {
-                            // Afegim el prefix package:
-                            data = Uri.parse("package:org.acestream.node")
-                            // Aquest flag és vital si el context no és l'activitat directament
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        context.startActivity(intent)
-                    } catch (e: Exception) {
-                        // Si falla, almenys veuràs el motiu al Logcat
-                        android.util.Log.e("APK_SCREEN", "Error al desinstal·lar: ${e.message}")
-                    }
-                },
+                onClick = { uninstallPackage(context, "org.acestream.node") },
                 icon = Icons.Default.Delete
             )
             SecondaryButton(
                 text = "Desinstal·lar AceServe",
-                onClick = {
-                    try {
-                    val intent = Intent(Intent.ACTION_DELETE)
-                    intent.data = Uri.parse("package:org.free.aceserve")
-                    context.startActivity(intent)
-                } catch (e: Exception) {
-                // Si falla, almenys veuràs el motiu al Logcat
-                android.util.Log.e("APK_SCREEN", "Error al desinstal·lar: ${e.message}")
-            }
-                },
+                onClick = { uninstallPackage(context, "org.free.aceserve") },
                 icon = Icons.Default.Delete
             )
         }
 
+        // Llistat d'APKs disponibles al JSON de la llista activa
         if (uiState.apks.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("No hi ha APK disponibles a la llista activa", color = TextMuted, fontSize = 14.sp)
@@ -122,5 +94,20 @@ fun ApksScreen(navController: NavHostController, isTV: Boolean) {
                 }
             }
         }
+    }
+}
+
+/**
+ * Funció auxiliar per obrir la pantalla de desinstal·lació d'un paquet.
+ */
+private fun uninstallPackage(context: android.content.Context, packageName: String) {
+    try {
+        val intent = Intent(Intent.ACTION_DELETE).apply {
+            data = Uri.parse("package:$packageName")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    } catch (e: Exception) {
+        android.util.Log.e("ApksScreen", "Error desinstal·lant $packageName: ${e.message}")
     }
 }

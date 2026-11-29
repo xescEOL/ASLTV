@@ -14,46 +14,55 @@ import java.util.zip.GZIPInputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/**
+ * Repositori encarregat de la gestió de la guia de programació (EPG).
+ * S'encarrega de descarregar fitxers XMLTV, parsejar-los i emmagatzemar-los localment.
+ */
 @Singleton
 class EpgRepository @Inject constructor(
     private val epgDao: EpgDao,
     private val api: ApiService
 ) {
-    // Track loading state globally
+    // Control de l'estat de sincronització global (utilitzat per mostrar el progrés a la UI)
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing = _isSyncing.asStateFlow()
 
-    private val _syncProgress = MutableStateFlow(0f) // 0.0 to 1.0
+    private val _syncProgress = MutableStateFlow(0f) // 0.0 a 1.0
     val syncProgress = _syncProgress.asStateFlow()
 
+    /**
+     * Actualitza l'estat de sincronització des d'un procés extern.
+     */
     fun updateSyncState(syncing: Boolean, progress: Float = 0f) {
         _isSyncing.value = syncing
         _syncProgress.value = progress
     }
 
-    // Track loaded EPG files to avoid reloading
+    // Memòria cau de fitxers EPG ja carregats en aquesta sessió per evitar duplicats.
     private val loadedEpgFiles = mutableSetOf<String>()
 
     /**
-     * Descarga y parsea el XMLTV desde [baseUrl] + [epgfile], guarda en Room.
-     * Llama esto cuando el usuario actualiza la lista o al iniciar la app.
+     * Refresca la informació EPG descarregant el fitxer XMLTV.
+     * 
+     * @param baseUrl URL base on resideixen els fitxers EPG.
+     * @param epgfile Nom del fitxer EPG a descarregar (ex: epg_ripper_ES1.xml.gz).
+     * @return Resultat amb el nombre total de programes parsejats.
      */
     suspend fun refreshEpg(baseUrl: String, epgfile: String): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             if (epgfile.isBlank()) return@runCatching 0
             
             var actualEpgFile = epgfile
-            // Mapeo ES2 a ES1 si falla o para evitar 404s conocidos
+            // Redirecció automàtica: si el servidor ES2 falla o és inestable, provem ES1.
             if (epgfile.contains("epg_ripper_ES2.xml.gz")) {
                 actualEpgFile = epgfile.replace("epg_ripper_ES2", "epg_ripper_ES1")
-                Log.d("EpgRepository", "Redirecting ES2 to ES1: $actualEpgFile")
+                Log.d("EpgRepository", "Redireccionant ES2 a ES1: $actualEpgFile")
             }
 
             val base = if (baseUrl.endsWith("/")) baseUrl else "$baseUrl/"
             val fullUrl = "$base$actualEpgFile"
-            Log.d("EpgRepository", "Fetching EPG from: $fullUrl")
             
-            // Skip if already loaded in this session's memory cache
+            // Evita tornar a carregar el mateix fitxer si ja s'ha processat.
             if (loadedEpgFiles.contains(fullUrl)) {
                 return@runCatching 0
             }
@@ -62,26 +71,30 @@ class EpgRepository @Inject constructor(
                 val response = api.fetchEpg(fullUrl)
                 val inputStream = response.byteStream()
                 
+                // Descompressió GZIP si el fitxer acaba en .gz
                 val decompressedStream = if (fullUrl.endsWith(".gz")) {
                     GZIPInputStream(inputStream)
                 } else {
                     inputStream
                 }
 
+                // Neteja la base de dades si és la primera càrrega.
                 if (loadedEpgFiles.isEmpty()) {
-                    Log.d("EpgRepository", "First EPG load. Cleaning DB.")
                     epgDao.deleteAll()
                 }
 
                 var totalParsed = 0
                 val batch = mutableListOf<EpgProgramEntity>()
                 
+                // Elimina programes antics abans d'inserir els nous.
                 epgDao.deleteOldPrograms()
 
+                // Parseja el XML de forma eficient (streaming) per no col·lapsar la memòria.
                 EpgParser.parseStreaming(decompressedStream) { program ->
                     batch.add(program)
                     totalParsed++
                     
+                    // Inserció per lots (batches) per millorar el rendiment de la base de dades.
                     if (batch.size >= 500) {
                         val toInsert = ArrayList(batch)
                         batch.clear()
@@ -89,6 +102,7 @@ class EpgRepository @Inject constructor(
                     }
                 }
                 
+                // Insereix el darrer lot si ha quedat algun programa.
                 if (batch.isNotEmpty()) {
                     epgDao.insertAllSync(batch)
                 }
@@ -96,64 +110,73 @@ class EpgRepository @Inject constructor(
                 loadedEpgFiles.add(fullUrl)
                 totalParsed
             } catch (e: Exception) {
-                Log.e("EpgRepository", "Error fetching EPG: ${e.message}")
+                Log.e("EpgRepository", "Error carregant EPG: ${e.message}")
                 throw e
             }
         }
     }
 
-    suspend fun getProgramsForChannels(epgIds: List<String>, now: Long, until: Long): List<EpgProgramEntity> {
-        if (epgIds.isEmpty()) return emptyList()
-        // No filtramos por tiempo aquí para permitir que el ViewModel aplique offsets
-        // pero limitamos un poco el rango por rendimiento (ej: +/- 24h)
+    /**
+     * Obté els programes per a una llista de canals en un interval de temps.
+     */
+    suspend fun getProgramsForChannels(channelIds: List<String>, now: Long, until: Long): List<EpgProgramEntity> {
+        if (channelIds.isEmpty()) return emptyList()
         val padding = 24 * 3600000L
-        return epgDao.getProgramsForChannels(epgIds, now - padding, until + padding)
+        return epgDao.getProgramsForChannels(channelIds, now - padding, until + padding)
     }
 
-    suspend fun getCurrentPrograms(epgIds: List<String>): Map<String, EpgProgramEntity> {
-        if (epgIds.isEmpty()) return emptyMap()
+    /**
+     * Obté els programes que s'estan emetent actualment per a una llista de canals.
+     */
+    suspend fun getCurrentPrograms(channelIds: List<String>): Map<String, EpgProgramEntity> {
+        if (channelIds.isEmpty()) return emptyMap()
         val now = System.currentTimeMillis()
-        return epgDao.getProgramsForChannels(epgIds, now, now + 1)
+        return epgDao.getProgramsForChannels(channelIds, now, now + 1)
             .filter { it.startTime <= now && it.endTime > now }
             .associateBy { it.channelId }
     }
 
     /**
-     * Clear loaded EPG files cache (call when switching channel lists)
+     * Neteja la memòria cau de fitxers carregats (per exemple, en canviar de llista).
      */
     fun clearLoadedCache() {
         loadedEpgFiles.clear()
     }
 
-    /** Programa que se emite ahora mismo para un canal */
+    /**
+     * Obté el programa actual d'un canal específic.
+     */
     suspend fun getCurrentProgram(epgId: String): EpgProgramEntity? =
         epgDao.getCurrentProgram(epgId)
 
-    /** Próximos programas para un canal */
+    /**
+     * Obté els propers programes d'un canal.
+     */
     suspend fun getUpcomingPrograms(epgId: String, limit: Int = 2): List<EpgProgramEntity> =
         epgDao.getUpcomingPrograms(epgId, limit = limit)
 
     /**
-     * Info EPG completa para mostrar en la tarjeta del canal:
-     * programa actual + próximos 20 programas, aplicando offset horario.
+     * Informació completa de la guia per a un canal, incloent-hi l'actual i els propers.
      */
     data class ChannelEpgInfo(
         val current: EpgProgramEntity?,
         val upcoming: List<EpgProgramEntity>
     )
 
+    /**
+     * Calcula la informació de la guia per a un canal aplicant el desplaçament horari necessari.
+     */
     suspend fun getChannelEpgInfo(epgId: String?, offsetHours: Int = 0): ChannelEpgInfo {
         if (epgId.isNullOrBlank()) return ChannelEpgInfo(null, emptyList())
         val now = System.currentTimeMillis()
         
-        // Ampliamos el rango de búsqueda para compensar el offset (hasta 24h)
+        // Busquem un rang ampli per assegurar-nos que tenim dades suficients per al desplaçament.
         val rangeStart = now - 24 * 3600000L
         val rangeEnd = now + 24 * 3600000L
         
         val programs = epgDao.getProgramsInRange(epgId, rangeStart, rangeEnd)
         
-        // Aplicamos el offset negativo: si el usuario pone +3, restamos 3h a la EPG
-        // para "adelantar" los programas a la hora actual.
+        // Apliquem l'offset indicat per l'usuari (si n'hi ha).
         val shifted = if (offsetHours != 0) {
             programs.map { it.withOffset(-offsetHours) }
         } else {
@@ -162,7 +185,7 @@ class EpgRepository @Inject constructor(
         
         val current = shifted.firstOrNull { it.startTime <= now && it.endTime > now }
         val upcoming = shifted.filter { it.startTime >= (current?.endTime ?: now) }
-            .filter { it != current } // Evitar duplicar el actual en la lista de próximos
+            .filter { it != current }
             .take(20)
         
         return ChannelEpgInfo(current, upcoming)

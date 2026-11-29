@@ -32,7 +32,7 @@ val TextSecondary    = Color(0xFF888888)
 val TextMuted        = Color(0xFF3D3D3D)
 
 // ── Nav ───────────────────────────────────────────────────────────────────────
-val NavIconInactive  = Color(0xFF4A4A4A)
+val NavIconInactive  = Color(0xFF646464)
 
 // ── Gradiente tarjetas ────────────────────────────────────────────────────────
 val CardGradientEnd  = Color(0xF2080808)

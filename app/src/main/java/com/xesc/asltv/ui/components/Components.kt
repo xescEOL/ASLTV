@@ -97,254 +97,8 @@ import java.util.*
 
 
 // ══════════════════════════════════════════════════════════════════════════════
-
-// SIDE NAV — logo + nav items (reloj movido a MainActivity)
-
+// DIALOGS & COMPONENTS
 // ══════════════════════════════════════════════════════════════════════════════
-
-
-
-@Composable
-
-fun SideNav(navController: NavController, isTV: Boolean) {
-
-    val navBackStackEntry by navController.currentBackStackEntryAsState()
-
-    val currentRoute = navBackStackEntry?.destination?.route
-
-
-
-    val navItems = listOf(
-
-        Triple(Screen.Channels, Icons.Default.Tv,       "Canales"),
-
-        Triple(Screen.Apks,     Icons.Default.Download, "Aplicaciones"),
-
-        Triple(Screen.Settings, Icons.Default.Settings, "Ajustes")
-
-    )
-
-
-
-    Column(
-
-        modifier = Modifier
-
-            .width(if (isTV) 200.dp else 180.dp)
-
-            .fillMaxHeight()
-
-            .background(SidebarBg),
-
-        horizontalAlignment = Alignment.Start
-
-    ) {
-
-        // ── Logo ──────────────────────────────────────────────────────────────
-
-        Box(
-
-            modifier = Modifier
-
-                .fillMaxWidth()
-
-                .height(96.dp)
-
-                .background(
-
-                    Brush.verticalGradient(
-
-                        listOf(Color(0xFF111111), SidebarBg)
-
-                    )
-
-                ),
-
-            contentAlignment = Alignment.CenterStart
-
-        ) {
-
-            Image(
-
-                painter = painterResource(id = R.drawable.logo),
-
-                contentDescription = "Logo",
-
-                modifier = Modifier.padding(horizontal = 24.dp).height(40.dp),
-
-                contentScale = ContentScale.Fit
-
-            )
-
-        }
-
-
-
-        // Separador
-
-        Box(
-
-            modifier = Modifier
-
-                .fillMaxWidth()
-
-                .height(1.dp)
-
-                .background(DividerColor)
-
-        )
-
-
-
-        Spacer(Modifier.height(16.dp))
-
-
-
-        // ── Items de navegación ───────────────────────────────────────────────
-
-        navItems.forEach { (screen, icon, label) ->
-
-            val isSelected = currentRoute == screen.route
-
-            SideNavItem(
-
-                icon = icon,
-
-                label = label,
-
-                isSelected = isSelected,
-
-                onClick = {
-
-                    if (!isSelected) navController.navigate(screen.route) {
-
-                        popUpTo(Screen.Channels.route)
-
-                        launchSingleTop = true
-
-                    }
-
-                }
-
-            )
-
-        }
-
-    }
-
-}
-
-
-
-@Composable
-
-private fun SideNavItem(
-
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-
-    label: String,
-
-    isSelected: Boolean,
-
-    onClick: () -> Unit
-
-) {
-
-    val textColor by animateColorAsState(
-
-        targetValue = if (isSelected) Color.Black else TextSecondary,
-
-        animationSpec = tween(200),
-
-        label = "nav_text"
-
-    )
-
-    val iconColor by animateColorAsState(
-
-        targetValue = if (isSelected) AccentGold else NavIconInactive,
-
-        animationSpec = tween(200),
-
-        label = "nav_icon"
-
-    )
-
-
-
-    Row(
-
-        modifier = Modifier
-
-            .fillMaxWidth()
-
-            .clickable(onClick = onClick)
-
-            .padding(vertical = 2.dp),
-
-        verticalAlignment = Alignment.CenterVertically
-
-    ) {
-
-        // Barra indicadora lateral
-
-        Box(
-
-            modifier = Modifier
-
-                .width(3.dp)
-
-                .height(42.dp)
-
-                .background(
-
-                    if (isSelected) AccentGold else Color.Transparent
-
-                )
-
-        )
-
-
-
-        Spacer(Modifier.width(18.dp))
-
-
-
-        Icon(
-
-            imageVector = icon,
-
-            contentDescription = label,
-
-            tint = iconColor,
-
-            modifier = Modifier.size(20.dp)
-
-        )
-
-
-
-        Spacer(Modifier.width(14.dp))
-
-
-
-        Text(
-
-            text = label,
-
-            fontSize = 15.sp,
-
-            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-
-            color = textColor,
-
-            maxLines = 1
-
-        )
-
-    }
-
-}
 
 
 
@@ -357,144 +111,73 @@ private fun SideNavItem(
 
 
 @Composable
-
 fun MirrorDialog(
     mirrorGroup: MirrorGroup,
-    onSelect: (String, String) -> Unit, // URL, Name
+    onSelect: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-
     val channelName = FlagHelper.nameWithoutFlag(mirrorGroup.name)
 
-
-
     AlertDialog(
-
         onDismissRequest = onDismiss,
-
         containerColor = DialogBg,
-
         shape = RoundedCornerShape(20.dp),
-
         title = {
-
             Column {
-
                 Text(
-
                     text = "SELECCIONAR SENYAL",
-
                     fontSize = 10.sp,
-
                     fontWeight = FontWeight.Bold,
-
                     color = TextSecondary,
-
                     letterSpacing = 1.5.sp
-
                 )
-
                 Text(
-
                     text = channelName,
-
                     fontSize = 18.sp,
-
                     fontWeight = FontWeight.Bold,
-
                     color = Color.White
-
                 )
-
             }
-
         },
-
         text = {
-
             Column(
-
                 modifier = Modifier
-
                     .fillMaxWidth()
-
                     .heightIn(max = 400.dp)
-
                     .verticalScroll(rememberScrollState()),
-
                 verticalArrangement = Arrangement.spacedBy(8.dp)
-
             ) {
-
                 mirrorGroup.stations.forEachIndexed { index, station ->
-
                     val normalized = if (station.url.startsWith("acestream://"))
-
                         station.url else "acestream://${station.url}"
 
-
-
                     Row(
-
                         modifier = Modifier
-
                             .fillMaxWidth()
-
                             .clip(RoundedCornerShape(10.dp))
-
                             .background(SurfaceCard)
-
                             .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
-
-                            .clickable { 
-                                val signalName = if (mirrorGroup.stations.size > 1) {
-                                    "$channelName | Senyal ${index + 1}"
-                                } else {
-                                    channelName
-                                }
-                                onSelect(normalized, signalName) 
-                            }
-
+                            .clickable { onSelect(normalized) }
                             .padding(14.dp),
-
                         verticalAlignment = Alignment.CenterVertically,
-
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
-
                     ) {
-
-                        // Número de señal
-
+                        // Número de senyal
                         Box(
-
                             modifier = Modifier
-
                                 .size(34.dp)
-
                                 .clip(CircleShape)
-
                                 .background(
-
                                     Brush.linearGradient(listOf(AccentGold, AccentGoldDim))
-
                                 ),
-
                             contentAlignment = Alignment.Center
-
                         ) {
-
                             Text(
-
                                 "${index + 1}",
-
                                 color = Color.Black,
-
                                 fontWeight = FontWeight.Bold,
-
                                 fontSize = 14.sp
-
                             )
-
                         }
 
                         Column(modifier = Modifier.weight(1f)) {
@@ -540,9 +223,7 @@ fun MirrorDialog(
         dismissButton = {
 
             TextButton(onClick = onDismiss) {
-
-                Text("Cancelar", color = TextSecondary)
-
+                Text("Cancel·lar", color = TextSecondary)
             }
 
         }
@@ -741,12 +422,8 @@ fun EpgBar(
 
 }
 
-
-
 // ══════════════════════════════════════════════════════════════════════════════
-
-// SETTINGS COMPONENTS
-
+// COMPONENTS DE CONFIGURACIÓ
 // ══════════════════════════════════════════════════════════════════════════════
 
 
@@ -927,29 +604,17 @@ fun ListItem(
                 }
 
                 Column(modifier = Modifier.weight(1f)) {
-
                     Text(
-
                         name,
-
                         fontSize = 14.sp,
-
                         fontWeight = FontWeight.SemiBold,
-
                         color = if (isActive) Color.White else TextPrimary
-
                     )
-
-                    Text("por $author", fontSize = 11.sp, color = TextSecondary)
-
+                    Text("per $author", fontSize = 11.sp, color = TextSecondary)
                     Text(
-
-                        "Actualizado: ${dateFormat.format(Date(lastUpdated))}",
-
+                        "Actualitzat: ${dateFormat.format(Date(lastUpdated))}",
                         fontSize = 10.sp,
-
                         color = NavIconInactive
-
                     )
 
                     epgUrl?.let {
@@ -1006,10 +671,7 @@ fun ListItem(
 
         }
 
-
-
-        // ── Botón eliminar (fuera de la card, accesible con D-pad en TV) ─────
-
+        // ── Botó eliminar (fora de la card, accessible amb el D-pad en TV) ────
         val deleteInteractionSource = remember { MutableInteractionSource() }
         val isDeleteFocused by deleteInteractionSource.collectIsFocusedAsState()
         val deleteScale by animateFloatAsState(if (isDeleteFocused) 1.1f else 1f, label = "deleteScale")
@@ -1102,9 +764,7 @@ fun ListItem(
             },
 
             dismissButton = {
-
-                SecondaryButton(text = "Cancelar", onClick = { showDeleteConfirm = false })
-
+                SecondaryButton(text = "Cancel·lar", onClick = { showDeleteConfirm = false })
             }
 
         )
@@ -1154,15 +814,13 @@ fun PrimaryButton(
         shape = RoundedCornerShape(10.dp),
 
         colors = ButtonDefaults.buttonColors(
-
             containerColor = when {
                 !enabled -> SurfaceElevated
-                isFocused -> Color.White // Blanco brillante al enfocar
+                isFocused -> Color.White // Blanc brillant en enfocar
                 isSelected -> Color(0xFFFF6B35)
                 isPressed -> Color(0xFFFFD700)
                 else -> AccentGold
             },
-
             contentColor = Color.Black,
 
             disabledContainerColor = SurfaceElevated,
@@ -1332,7 +990,7 @@ fun AddListDialog(onConfirm: (String) -> Unit, onDismiss: () -> Unit) {
 
         },
 
-        dismissButton = { SecondaryButton("Cancelar", onClick = onDismiss) }
+        dismissButton = { SecondaryButton("Cancel·lar", onClick = onDismiss) }
 
     )
 
@@ -1367,17 +1025,11 @@ fun AppUpdateDialog(
             Column {
 
                 Text(
-
-                    text = "ACTUALIZACIÓ DISPONIBLE",
-
+                    text = "ACTUALITZACIÓ DISPONIBLE",
                     fontSize = 10.sp,
-
                     fontWeight = FontWeight.Bold,
-
                     color = AccentGold,
-
                     letterSpacing = 1.5.sp
-
                 )
 
                 Text(
@@ -1705,21 +1357,13 @@ fun ApkCard(
                 }
 
                 if (downloadState is DownloadState.Done) {
-
                     PrimaryButton(
-
                         "Instal·lar",
-
                         onClick = onInstall,
-
                         icon = Icons.Default.InstallMobile,
-
                         modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
-
-                        isSelected = true // APK is downloaded, so install button is selected
-
+                        isSelected = true // L'APK s'ha baixat, el botó d'instal·lació queda marcat
                     )
-
                 }
 
             }

@@ -22,9 +22,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavHostController
+import com.xesc.asltv.BuildConfig
 import com.xesc.asltv.ui.components.*
 import com.xesc.asltv.ui.themes.*
 
+/**
+ * Pantalla de configuració de l'aplicació.
+ *
+ * Permet a l'usuari gestionar les seves llistes de canals IPTV, triar el mode de visualització
+ * (Lite o Complet), actualitzar la llista activa i cercar actualitzacions de l'aplicació.
+ *
+ * @param navController Controlador de navegació per moure's entre pantalles.
+ * @param isTV Indica si l'aplicació s'està executant en un dispositiu Android TV per optimitzar la UI.
+ */
 @Composable
 fun SettingsScreen(navController: NavHostController, isTV: Boolean) {
     val viewModel: SettingsViewModel = hiltViewModel()
@@ -75,7 +85,7 @@ fun SettingsScreen(navController: NavHostController, isTV: Boolean) {
                 uiState.isLiteMode, { viewModel.setLiteMode(true) }, Modifier.weight(1f))
         }
 
-        SectionTitle("ACTUALIZACIÓ")
+        SectionTitle("ACTUALITZACIÓ")
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             PrimaryButton(
                 if (uiState.isRefreshing) "Actualitzant…" else "Actualitzar llista",
@@ -110,7 +120,7 @@ fun SettingsScreen(navController: NavHostController, isTV: Boolean) {
         ) {
             Row(modifier = Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column {
-                    Text("ASLTV Versió 1.0.0", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                    Text("ASLTV Versió ${BuildConfig.VERSION_NAME}", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
                 }
             }
         }
@@ -122,16 +132,13 @@ fun SettingsScreen(navController: NavHostController, isTV: Boolean) {
     }
     
     uiState.appUpdate?.let { appUpdate ->
-        println("SettingsScreen: Mostrando AppUpdateDialog para versión ${appUpdate.version}")
         AppUpdateDialog(
             newVersion = appUpdate.version,
             description = appUpdate.description,
             onInstall = {
-                println("SettingsScreen: Usuario quiere instalar versión ${appUpdate.version}")
                 viewModel.installUpdate(appUpdate)
             },
             onDismiss = {
-                println("SettingsScreen: Usuario descartó actualización")
                 viewModel.dismissAppUpdate()
             }
         )
@@ -164,6 +171,9 @@ fun SettingsScreen(navController: NavHostController, isTV: Boolean) {
 
 }
 
+/**
+ * Component visual que es mostra quan no hi ha cap llista de canals afegida.
+ */
 @Composable
 private fun EmptyListPlaceholder() {
     Box(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(SurfaceCard).padding(28.dp), contentAlignment = Alignment.Center) {

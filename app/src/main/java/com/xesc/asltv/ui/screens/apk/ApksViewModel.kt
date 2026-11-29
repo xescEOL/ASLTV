@@ -15,6 +15,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
+/**
+ * ViewModel per a la pantalla de gestió d'APKs.
+ * Controla l'estat de descàrrega de cada fitxer APK.
+ */
 @HiltViewModel
 class ApksViewModel @Inject constructor(
     private val channelRepository: ChannelRepository,
@@ -28,6 +32,9 @@ class ApksViewModel @Inject constructor(
         loadApks()
     }
 
+    /**
+     * Carrega la llista d'APKs des de la llista de canals activa.
+     */
     private fun loadApks() {
         viewModelScope.launch {
             val apks = channelRepository.getActiveChannelList().first()?.apks ?: emptyList()
@@ -35,6 +42,9 @@ class ApksViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Inicia la descàrrega d'un APK i actualitza l'estat del progrés.
+     */
     fun downloadApk(apk: Apk) {
         viewModelScope.launch {
             _uiState.update { it.copy(downloadStates = it.downloadStates + (apk.name to DownloadState.Downloading(0f))) }
@@ -59,17 +69,11 @@ class ApksViewModel @Inject constructor(
             )
         }
     }
-
-    fun installApk(apk: Apk) {
-        viewModelScope.launch {
-            val downloadState = _uiState.value.downloadStates[apk.name]
-            if (downloadState is DownloadState.Done) {
-                // TODO: Implement APK installation
-            }
-        }
-    }
 }
 
+/**
+ * Estat de la interfície d'usuari per a la pantalla d'APKs.
+ */
 data class ApksUiState(
     val apks: List<Apk> = emptyList(),
     val downloadStates: Map<String, DownloadState> = emptyMap()

@@ -2,8 +2,9 @@ package com.xesc.asltv.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.GetApp
@@ -26,11 +27,13 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import com.xesc.asltv.R
 import com.xesc.asltv.ui.MainViewModel
 import com.xesc.asltv.ui.navigation.Screen
-import com.xesc.asltv.ui.themes.AccentGoldDim
-import com.xesc.asltv.ui.themes.AccentGold
 import com.xesc.asltv.ui.themes.BackgroundDark
 import com.xesc.asltv.ui.themes.NavIconInactive
 
+/**
+ * Menu de navegació lateral (Side Navigation).
+ * Adaptat per a pantalles de TV i mòbil/tablet.
+ */
 @Composable
 fun SideNav(navController: NavHostController, isTV: Boolean) {
     val navBackStackEntry by navController.currentBackStackEntryAsState()
@@ -40,11 +43,14 @@ fun SideNav(navController: NavHostController, isTV: Boolean) {
     val isSyncing by viewModel.isEpgSyncing.collectAsState()
     val progress by viewModel.epgSyncProgress.collectAsState()
 
-    val items = listOf(
-        NavigationItem("Canals", Screen.Channels.route, Icons.Default.Home),
-        NavigationItem("Aplicacións", Screen.Apks.route, Icons.Default.GetApp),
-        NavigationItem("Paràmetres", Screen.Settings.route, Icons.Default.Settings)
-    )
+    // Definició dels ítems del menú. Usem remember per evitar recrear la llista en cada recomposició.
+    val items = remember {
+        listOf(
+            NavigationItem("Canals", Screen.Channels.route, Icons.Default.Home),
+            NavigationItem("Aplicacions", Screen.Apks.route, Icons.Default.GetApp),
+            NavigationItem("Paràmetres", Screen.Settings.route, Icons.Default.Settings)
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -53,7 +59,7 @@ fun SideNav(navController: NavHostController, isTV: Boolean) {
             .background(BackgroundDark),
         horizontalAlignment = Alignment.Start
     ) {
-        // ── Logo ──────────────────────────────────────────────────────────────
+        // ── Logo Secció Superior ──────────────────────────────────────────────
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -68,24 +74,25 @@ fun SideNav(navController: NavHostController, isTV: Boolean) {
             androidx.compose.foundation.Image(
                 painter = painterResource(id = R.drawable.logo),
                 contentDescription = "Logo",
-                modifier = Modifier.padding(horizontal = 20.dp).height(40.dp),
+                modifier = Modifier
+                    .padding(horizontal = 20.dp)
+                    .height(40.dp),
                 contentScale = androidx.compose.ui.layout.ContentScale.Fit
             )
         }
 
-
         Spacer(Modifier.height(16.dp))
 
-        // ── Items de navegación ───────────────────────────────────────────────
+        // ── Llista d'ítems de navegació ───────────────────────────────────────
         items.forEach { item ->
             val selected = currentRoute == item.route
             NavigationIconButton(
                 item = item,
                 selected = selected,
-                isTV = isTV,
                 onClick = {
                     if (currentRoute != item.route) {
                         navController.navigate(item.route) {
+                            // Evita acumular instàncies a la pila de navegació
                             popUpTo(navController.graph.startDestinationId)
                             launchSingleTop = true
                         }
@@ -96,7 +103,7 @@ fun SideNav(navController: NavHostController, isTV: Boolean) {
 
         Spacer(Modifier.weight(1f))
 
-        // ── Cargando EPG ──────────────────────────────────────────────────────
+        // ── Estat de Sincronització de l'EPG ──────────────────────────────────
         if (isSyncing) {
             Column(
                 modifier = Modifier
@@ -104,8 +111,8 @@ fun SideNav(navController: NavHostController, isTV: Boolean) {
                     .padding(horizontal = 16.dp)
             ) {
                 Text(
-                    text = "Cargant la programació",
-                    fontSize = 9.sp,
+                    text = "Carregant la programació",
+                    fontSize = 8.sp,
                     color = Color.White.copy(alpha = 0.7f),
                     fontWeight = FontWeight.Medium
                 )
@@ -122,7 +129,7 @@ fun SideNav(navController: NavHostController, isTV: Boolean) {
             }
         }
 
-        // ── Footer ────────────────────────────────────────────────────────────
+        // ── Footer / Crèdits ──────────────────────────────────────────────────
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -139,49 +146,75 @@ fun SideNav(navController: NavHostController, isTV: Boolean) {
     }
 }
 
+/**
+ * Botó individual de navegació amb gestió d'estat de focus i selecció.
+ */
 @Composable
 fun NavigationIconButton(
     item: NavigationItem,
     selected: Boolean,
-    isTV: Boolean,
     onClick: () -> Unit
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null, // Eliminem el ripple per a una experiència més neta en TV
+                onClick = onClick
+            )
             .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Barra indicadora lateral
+        // Barra indicadora lateral (Visible si està seleccionat o té el focus)
         Box(
             modifier = Modifier
                 .width(3.dp)
                 .height(42.dp)
                 .background(
-                    if (selected) Color(0xFFD4AF37) else Color.Transparent
+                    when {
+                        isFocused -> Color.White
+                        selected -> Color(0xFFD4AF37)
+                        else -> Color.Transparent
+                    }
                 )
         )
 
         Spacer(Modifier.width(7.dp))
 
+        // Icona del menú
         Icon(
             imageVector = item.icon,
             contentDescription = item.title,
-            tint = if (selected) Color(0xFFD4AF37) else NavIconInactive,
+            tint = when {
+                isFocused -> Color(0xFFB2B2B2)
+                selected -> Color(0xFFD4AF37)
+                else -> NavIconInactive
+            },
             modifier = Modifier.size(20.dp)
         )
 
         Spacer(Modifier.width(6.dp))
 
+        // Text del menú
         Text(
             text = item.title,
             fontSize = 15.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) Color(0xFFD4AF37) else NavIconInactive,
+            fontWeight = if (selected || isFocused) FontWeight.SemiBold else FontWeight.Normal,
+            color = when {
+                isFocused -> Color(0xFFB2B2B2)
+                selected -> Color(0xFFD4AF37)
+                else -> NavIconInactive
+            },
             maxLines = 1
         )
     }
 }
 
+/**
+ * Model de dades per als ítems de navegació.
+ */
 data class NavigationItem(val title: String, val route: String, val icon: ImageVector)

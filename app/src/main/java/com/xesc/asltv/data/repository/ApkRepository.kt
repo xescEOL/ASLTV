@@ -1,8 +1,3 @@
-// ============================================================
-// FICHERO: data/repository/ApkRepository.kt
-// Descarga APKs con progreso, detección ARM, limpieza automática
-// ============================================================
-
 package com.xesc.asltv.data.repository
 
 import android.content.Context
@@ -17,19 +12,22 @@ import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/**
+ * Repositori encarregat de la gestió de fitxers APK.
+ * Inclou la descàrrega amb progrés, la detecció de compatibilitat ARM i la neteja de fitxers.
+ */
 @Singleton
 class ApkRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val okHttpClient: OkHttpClient
 ) {
+    /** Directori on s'emmagatzemen els APKs descarregats. */
     private val downloadDir: File
         get() = File(context.getExternalFilesDir(null), "Downloads").also { it.mkdirs() }
 
     /**
-     * Filtra la lista de APKs para mostrar solo la versión compatible.
-     * - Si hay armv7 y armv8, selecciona la del dispositivo
-     * - Si hay universal (armv=null), la muestra si no hay versión específica
-     * - APKs con distinto nombre siempre se muestran todas
+     * Filtra la llista d'APKs per mostrar només la versió compatible amb el dispositiu.
+     * Prioritza la versió específica de l'arquitectura ARM de l'usuari.
      */
     fun filterCompatibleApks(apks: List<Apk>): List<Apk> {
         val deviceArm = ArmDetector.getArmVersion()
@@ -40,7 +38,7 @@ class ApkRepository @Inject constructor(
                 when {
                     versions.size == 1 -> versions.first()
                     else -> {
-                        // Preferencia: 1) versión exacta para el ARM 2) universal 3) primera disponible
+                        // Preferència: 1) versió exacta per al ARM, 2) versió universal (null), 3) primera disponible
                         versions.firstOrNull { it.armv == deviceArm }
                             ?: versions.firstOrNull { it.armv == null }
                             ?: versions.first()
@@ -51,11 +49,12 @@ class ApkRepository @Inject constructor(
     }
 
     /**
-     * Descarga un APK con callback de progreso.
-     * @param apk El APK a descargar
-     * @param onProgress Callback con progreso 0.0..1.0
-     * @param onComplete Callback con el File resultante
-     * @param onError Callback con mensaje de error
+     * Descarrega un fitxer APK amb notificació del progrés.
+     * 
+     * @param apk Objecte APK a descarregar.
+     * @param onProgress Callback que rep el progrés (0.0 a 1.0).
+     * @param onComplete Callback que rep el fitxer descarregat.
+     * @param onError Callback que rep el missatge d'error.
      */
     suspend fun downloadApk(
         apk: Apk,
@@ -67,7 +66,7 @@ class ApkRepository @Inject constructor(
             val fileName = buildFileName(apk)
             val destFile = File(downloadDir, fileName)
 
-            // Si ya existe (descarga previa), va directo a completado
+            // Si el fitxer ja existeix completament, no el tornem a descarregar.
             if (destFile.exists() && destFile.length() > 0) {
                 withContext(Dispatchers.Main) { onComplete(destFile) }
                 return@withContext
@@ -84,7 +83,7 @@ class ApkRepository @Inject constructor(
             }
 
             val body = response.body ?: run {
-                withContext(Dispatchers.Main) { onError("Respuesta vacía del servidor") }
+                withContext(Dispatchers.Main) { onError("Resposta buida del servidor") }
                 return@withContext
             }
 
@@ -108,7 +107,7 @@ class ApkRepository @Inject constructor(
                 }
             }
 
-            // Renombra temp → final solo si se descargó completo
+            // Un cop acabada la descàrrega amb èxit, canviem el nom del fitxer temporal al final.
             tempFile.renameTo(destFile)
             withContext(Dispatchers.Main) {
                 onProgress(1f)
@@ -117,26 +116,30 @@ class ApkRepository @Inject constructor(
 
         } catch (e: Exception) {
             withContext(Dispatchers.Main) {
-                onError(e.message ?: "Error desconocido")
+                onError(e.message ?: "Error desconegut")
             }
         }
     }
 
-    /** Comprueba si un APK ya está descargado */
+    /**
+     * Comprova si un APK ja ha estat descarregat prèviament.
+     */
     fun isDownloaded(apk: Apk): Boolean {
         val file = File(downloadDir, buildFileName(apk))
         return file.exists() && file.length() > 0
     }
 
-    /** Obtiene el File de un APK descargado (o null si no existe) */
+    /**
+     * Obté el fitxer d'un APK descarregat.
+     */
     fun getDownloadedFile(apk: Apk): File? {
         val file = File(downloadDir, buildFileName(apk))
         return if (file.exists()) file else null
     }
 
     /**
-     * Elimina APKs descargados con más de [maxAgeDays] días.
-     * Se llama al iniciar la app (desde AceStreamTVApp).
+     * Elimina els fitxers APK antics per alliberar espai.
+     * @param maxAgeDays Dies de vellesa màxima abans de ser esborrats.
      */
     fun cleanOldApks(maxAgeDays: Int = 7) {
         val cutoff = System.currentTimeMillis() - maxAgeDays * 86_400_000L
@@ -145,7 +148,9 @@ class ApkRepository @Inject constructor(
             ?.forEach { it.delete() }
     }
 
-    /** Lista de APKs descargados con info de tamaño y fecha */
+    /**
+     * Retorna una llista amb informació detallada dels APKs descarregats.
+     */
     fun getDownloadedApks(): List<DownloadedApkInfo> {
         return downloadDir.listFiles()
             ?.filter { it.extension == "apk" }
@@ -159,8 +164,11 @@ class ApkRepository @Inject constructor(
             } ?: emptyList()
     }
 
-    // ── Privado ───────────────────────────────────────────────────────────────
+    // ── Mètodes Privats ──────────────────────────────────────────────────────
 
+    /**
+     * Construeix un nom de fitxer segur per a l'APK basat en el seu nom i versió.
+     */
     private fun buildFileName(apk: Apk): String {
         val safeName = apk.name.replace("[^a-zA-Z0-9._-]".toRegex(), "_")
         val armSuffix = apk.armv?.let { "_armv$it" } ?: ""
@@ -169,6 +177,9 @@ class ApkRepository @Inject constructor(
     }
 }
 
+/**
+ * Informació sobre un fitxer APK descarregat localment.
+ */
 data class DownloadedApkInfo(
     val file: File,
     val name: String,

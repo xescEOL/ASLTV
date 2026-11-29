@@ -16,6 +16,10 @@ import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/**
+ * Repositori encarregat de gestionar les llistes de canals (IPTV/JSON).
+ * Gestiona la descàrrega, persistència local i actualitzacions de les llistes.
+ */
 @Singleton
 class ChannelRepository @Inject constructor(
     private val dao: ChannelListDao,
@@ -24,36 +28,36 @@ class ChannelRepository @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
     companion object {
-        private const val UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000L // 6 horas
+        private const val UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000L // 6 hores
+        private const val TAG = "ChannelRepository"
     }
 
-    /** Flow con la lista activa parseada */
+    /**
+     * Flow que emet la llista de canals activa actualment, ja parsejada.
+     */
     fun getActiveChannelList(): Flow<ChannelList?> =
         dao.getActiveList().map { entity ->
-            entity?.let {
-                val parsed = parseJson(it.rawJson)
-                Log.d("ChannelRepository", "Parsed ChannelList: bannerImage=${parsed?.bannerImage}, epgUrl=${parsed?.epgUrl}, groups=${parsed?.groups?.size}")
-                parsed
-            }
+            entity?.let { parseJson(it.rawJson) }
         }
 
-    /** Flow con todas las listas guardadas */
+    /**
+     * Retorna totes les llistes guardades a la base de dades.
+     */
     fun getAllSavedLists(): Flow<List<ChannelListEntity>> = dao.getAllLists()
 
     /**
-     * Añade una nueva lista por URL.
-     * Descarga el JSON, guarda en DB y la activa si es la primera.
+     * Afegeix una nova llista a partir d'una URL.
+     * @param userUrl URL de la llista (JSON).
      */
     suspend fun addList(userUrl: String): Result<Unit> = runCatching {
-        Log.d("ChannelRepository", "Intentando añadir lista: $userUrl")
         val json = try {
             downloadJson(userUrl)
         } catch (e: Exception) {
-            Log.e("ChannelRepository", "Error descargando: ${e.message}")
+            Log.e(TAG, "Error descarregant: ${e.message}")
             throw Exception("Error de conexió: ${e.message}")
         }
         
-        val channelList = parseJson(json) ?: throw Exception("JSON inválido o mal formado")
+        val channelList = parseJson(json) ?: throw Exception("JSON invàlid o mal formatat")
 
         val existing = dao.getAllLists().first()
         val isFirst = existing.isEmpty()
@@ -70,27 +74,24 @@ class ChannelRepository @Inject constructor(
             isActive = isFirst
         )
         dao.insert(entity)
-        Log.d("ChannelRepository", "Lista añadida con éxito: ${channelList.name}")
     }
 
     /**
-     * Refresca la lista siempre (sin restricción de tiempo) o se fuerza.
-     * Intenta primero la URL del JSON actual; si falla, usa el mirror.
+     * Refresca el contingut d'una llista guardada.
+     * @param force Si es true, ignora l'interval de 6 hores.
      */
     suspend fun refreshList(userUrl: String, force: Boolean = true): Result<Unit> = runCatching {
         val entity = dao.getByUserUrl(userUrl) ?: return@runCatching
         val now = System.currentTimeMillis()
 
-        // Siempre refresca cuando se llama (force=true por defecto para startup)
         if (!force && (now - entity.lastUpdated) < UPDATE_INTERVAL_MS) return@runCatching
 
-        // Intenta URL principal del JSON
-        val (json, usedUrl) = tryDownload(entity.currentUrl, entity.mirrorUrl)
-            ?: throw Exception("No se pudo descargar la lista")
+        // Intenta descarregar de la URL principal o del mirror si falla
+        val (json, _) = tryDownload(entity.currentUrl, entity.mirrorUrl)
+            ?: throw Exception("No s'ha pogut descarregar la llista")
 
-        val channelList = parseJson(json) ?: throw Exception("JSON inválido")
+        val channelList = parseJson(json) ?: throw Exception("JSON invàlid")
 
-        // Guarda: la nueva URL principal/mirror vienen del JSON descargado
         dao.updateListData(
             userUrl = userUrl,
             json = json,
@@ -101,60 +102,45 @@ class ChannelRepository @Inject constructor(
         )
     }
 
+    /**
+     * Estableix una llista com a activa.
+     */
     suspend fun setActiveList(userUrl: String) {
         dao.deactivateAll()
         dao.setActive(userUrl)
     }
 
+    /**
+     * Elimina una llista per la seva URL d'usuari.
+     */
     suspend fun deleteList(userUrl: String) = dao.delete(userUrl)
 
     /**
-     * Comprueba si hay una actualización de la app disponible en la lista activa.
-     * @return AppUpdate si hay una versión más nueva, null en caso contrario
+     * Obté el missatge d'informació (pop-up) de la llista activa si existeix.
+     */
+    suspend fun getMsgInfo(): String? {
+        return getActiveChannelList().first()?.msginfo?.takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * Comprova si hi ha una versió més nova de l'aplicació configurada al JSON de la llista activa.
      */
     suspend fun checkForAppUpdate(): AppUpdate? {
-        try {
-            Log.d("ChannelRepository", "Iniciando comprobación de actualización")
-            
-            val channelList = getActiveChannelList().first()
-            Log.d("ChannelRepository", "ChannelList obtenido: ${channelList?.name}")
-            
-            if (channelList == null) {
-                Log.d("ChannelRepository", "No hi ha llista activa")
-                return null
-            }
-            
-            val appUpdate = channelList.appUpdate
-            Log.d("ChannelRepository", "AppUpdate del JSON: ${appUpdate?.version}")
-            
-            if (appUpdate == null) {
-                Log.d("ChannelRepository", "No hay appUpdate en el JSON")
-                return null
-            }
+        return try {
+            val channelList = getActiveChannelList().first() ?: return null
+            val appUpdate = channelList.appUpdate ?: return null
             
             val currentVersion = getAppVersion()
-            Log.d("ChannelRepository", "Versió actual: $currentVersion")
-            Log.d("ChannelRepository", "Versió del JSON: ${appUpdate.version}")
-            
-            val comparison = compareVersions(currentVersion, appUpdate.version)
-            Log.d("ChannelRepository", "Comparació: $comparison")
-            
-            if (comparison < 0) { // Versión del JSON es más nueva
-                Log.d("ChannelRepository", "Nova versió disponible: $currentVersion -> ${appUpdate.version}")
-                return appUpdate
-            } else {
-                Log.d("ChannelRepository", "No hi ha nova versió disponible")
-            }
-            
-            return null
+            if (compareVersions(currentVersion, appUpdate.version) < 0) {
+                appUpdate
+            } else null
         } catch (e: Exception) {
-            Log.e("ChannelRepository", "Error comprobando actualización: ${e.message}")
-            e.printStackTrace()
-            return null
+            Log.e(TAG, "Error comprovant actualització: ${e.message}")
+            null
         }
     }
 
-    // ── Privados ─────────────────────────────────────────────────────────────
+    // --- MÈTODES PRIVATS ---
 
     private suspend fun downloadJson(url: String): String =
         api.fetchList(url).string()
@@ -177,8 +163,7 @@ class ChannelRepository @Inject constructor(
         try {
             gson.fromJson(json, ChannelList::class.java)
         } catch (e: Exception) {
-            Log.e("ChannelRepository", "Error parseando JSON. Content snippet: ${json.take(200)}")
-            Log.e("ChannelRepository", "Gson error: ${e.message}")
+            Log.e(TAG, "Error parsejant JSON: ${e.message}")
             null
         }
 
@@ -186,8 +171,7 @@ class ChannelRepository @Inject constructor(
         return try {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0.0"
         } catch (e: Exception) {
-            Log.e("ChannelRepository", "Error obteniendo versión de la app: ${e.message}")
-            "1.0.0" // Versión por defecto
+            "1.0.0"
         }
     }
 }
