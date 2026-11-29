@@ -7,6 +7,24 @@
 -keepattributes *Annotation*
 -dontwarn sun.misc.**
 -keep class com.google.gson.** { *; }
+
+# NewPipe Extractor / Rhino
+# Rhino s'executa en mode interpretat, però conserva les classes que NewPipe necessita.
+-keep class org.mozilla.javascript.** { *; }
+-keep class org.mozilla.classfile.ClassFileWriter
+-keep class javax.script.** { *; }
+-keep class jdk.dynalink.** { *; }
+-dontwarn org.mozilla.javascript.JavaToJSONConverters
+-dontwarn org.mozilla.javascript.tools.**
+-dontwarn javax.script.**
+-dontwarn jdk.dynalink.**
+-keep class org.schabi.newpipe.extractor.** { *; }
+-dontwarn org.schabi.newpipe.extractor.**
+
+# NewPipe / protobuf (poToken)
+-keepclassmembers class * extends com.google.protobuf.GeneratedMessageLite {
+    <fields>;
+}
 # You can control the set of applied configuration files using the
 # proguardFiles setting in build.gradle.
 #

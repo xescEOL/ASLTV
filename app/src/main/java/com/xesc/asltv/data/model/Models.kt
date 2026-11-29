@@ -15,6 +15,9 @@ data class ChannelList(
     @SerializedName("bannerImage") val bannerImage: String? = null,
     @SerializedName("msginfo")     val msginfo: String? = null,
     @SerializedName("groups")      val groups: List<Group> = emptyList(),
+    // Fonts d'àudio de YouTube (opcional; els JSON antics no en tenen)
+    @SerializedName(value = "youtubeRadios", alternate = ["youtube", "youtubeChannels"])
+    val youtubeRadios: List<YouTubeSource>? = null,
     @SerializedName("apks")        val apks: List<Apk> = emptyList(),
     // Informació de l'actualització de l'aplicació mateixa
     @SerializedName("appUpdate")   val appUpdate: AppUpdate? = null

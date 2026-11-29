@@ -13,9 +13,10 @@ android {
         applicationId = "com.xesc.asltv"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.3.3"
+        versionCode = 4
+        versionName = "1.4.0"
 
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
     }
 
@@ -36,6 +37,7 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        isCoreLibraryDesugaringEnabled = true
     }
 
     kotlinOptions {
@@ -114,6 +116,13 @@ dependencies {
     implementation(libs.media3.ui)
     implementation(libs.media3.session)
     implementation(files("libs/ffmpeg.aar"))
+
+    // YouTube live audio extraction
+    implementation(libs.newpipe.extractor) {
+        // NewPipe fa servir Rhino directament; el motor JSR-223 no existeix a Android.
+        exclude(group = "org.mozilla", module = "rhino-engine")
+    }
+    coreLibraryDesugaring(libs.desugar.jdk.libs.nio)
 
     // Testing dependencies
     testImplementation("junit:junit:4.13.2")

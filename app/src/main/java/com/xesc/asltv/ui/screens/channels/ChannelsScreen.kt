@@ -11,7 +11,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -145,14 +144,12 @@ fun ChannelsScreen(navController: NavHostController, isTV: Boolean) {
                 // Vista detallada: canals de la categoria seleccionada
                 ChannelsView(
                     groupName = selectedGroup,
-                    groups = uiState.groups,
                     channels = uiState.channels,
                     epgData = uiState.epgData,
                     focusedChannel = uiState.focusedChannel,
                     onBack = viewModel::clearGroup,
                     onChannelClick = viewModel::onChannelClicked,
-                    onChannelFocused = viewModel::selectChannel,
-                    onGroupSelected = viewModel::selectGroup
+                    onChannelFocused = viewModel::selectChannel
                 )
             }
         }
@@ -393,14 +390,12 @@ private fun CategoryBanner(
 @Composable
 private fun ChannelsView(
     groupName: String,
-    groups: List<Pair<Group, List<MirrorGroup>>>,
     channels: List<MirrorGroup>,
     epgData: Map<String, EpgInfo>,
     focusedChannel: MirrorGroup?,
     onBack: () -> Unit,
     onChannelClick: (MirrorGroup) -> Unit,
-    onChannelFocused: (MirrorGroup?) -> Unit,
-    onGroupSelected: (String) -> Unit
+    onChannelFocused: (MirrorGroup?) -> Unit
 ) {
     val firstItemFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
     var hasRequestedInitialFocus by remember(groupName) { mutableStateOf(false) }
@@ -455,53 +450,6 @@ private fun ChannelsView(
                     color = Color.White,
                     letterSpacing = 1.sp
                 )
-            }
-
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(groups, key = { it.first.name }) { (group, _) ->
-                    val isSelected = group.name == groupName
-                    val interactionSource = remember { MutableInteractionSource() }
-                    val isFocused by interactionSource.collectIsFocusedAsState()
-                    val scale by animateFloatAsState(if (isFocused) 1.05f else 1f, label = "groupScale")
-
-                    Box(
-                        modifier = Modifier
-                            .graphicsLayer(scaleX = scale, scaleY = scale)
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(
-                                when {
-                                    isFocused -> Color.White
-                                    isSelected -> AccentGold
-                                    else -> SurfaceCard
-                                }
-                            )
-                            .border(
-                                if (isFocused) 2.dp else 1.dp,
-                                if (isFocused) AccentGold else if (isSelected) AccentGold else CardBorder,
-                                RoundedCornerShape(20.dp)
-                            )
-                            .clickable(
-                                interactionSource = interactionSource,
-                                indication = null,
-                                onClick = { onGroupSelected(group.name) }
-                            )
-                            .padding(horizontal = 16.dp, vertical = 7.dp)
-                    ) {
-                        Text(
-                            text = group.name,
-                            fontSize = 12.sp,
-                            fontWeight = if (isSelected || isFocused) FontWeight.Bold else FontWeight.Normal,
-                            color = when {
-                                isFocused -> Color.Black
-                                isSelected -> Color.Black
-                                else -> TextSecondary
-                            }
-                        )
-                    }
-                }
             }
 
             Box(

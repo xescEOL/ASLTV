@@ -62,11 +62,20 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
 import com.xesc.asltv.MainActivity
+import com.xesc.asltv.data.model.ChannelAudioProfile
+import com.xesc.asltv.ui.components.PrimaryButton
+import com.xesc.asltv.ui.components.SecondaryButton
 import com.xesc.asltv.ui.themes.AccentGold
+import com.xesc.asltv.ui.themes.DialogBg
+import com.xesc.asltv.ui.themes.TextSecondary
+import com.xesc.asltv.utils.ChannelKey
+import com.xesc.asltv.utils.DelayLimits
 import kotlinx.coroutines.delay
 
 /**
@@ -97,6 +106,10 @@ fun PlayerScreen(
     val isAudioOnly by viewModel.isAudioOnly.collectAsState()
     val showDelaySelector by viewModel.showDelaySelector.collectAsState()
     val delayCountdown by viewModel.delayCountdown.collectAsState()
+    val audioDelay by viewModel.audioDelay.collectAsState()
+    val isAuxLoading by viewModel.isAuxLoading.collectAsState()
+    val auxError by viewModel.auxError.collectAsState()
+    val savedAudioPrompt by viewModel.savedAudioPrompt.collectAsState()
 
     // Estat de la UI local
     var showAudioTracks by remember { mutableStateOf(false) }
@@ -136,6 +149,29 @@ fun PlayerScreen(
                 initialLogo
             }
         }
+    }
+
+    // Nom real del canal (sense el fallback de la URL) per a la clau del perfil
+    val profileChannelName = remember(currentChannel, initialName) {
+        currentChannel?.name ?: run {
+            try {
+                initialName?.let { java.net.URLDecoder.decode(it, "UTF-8") }
+            } catch (_: Exception) {
+                initialName
+            }
+        }
+    }
+    val currentChannelUrl = currentChannel?.url ?: url
+    val channelKey = remember(profileChannelName, currentChannelUrl) {
+        ChannelKey.from(profileChannelName, currentChannelUrl)
+    }
+
+    LaunchedEffect(channelKey) {
+        viewModel.onChannelContextChanged(
+            channelKey = channelKey,
+            channelName = profileChannelName ?: currentChannelName,
+            channelUrl = currentChannelUrl
+        )
     }
 
     // --- EFECTES I GESTIÓ D'EVENTS ---
@@ -313,7 +349,11 @@ fun PlayerScreen(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    "Ajustant retard: ${seconds}s",
+                                    if (audioDelay < 0) {
+                                        "Retard del vídeo: ${seconds}s"
+                                    } else {
+                                        "Ajustant retard: ${seconds}s"
+                                    },
                                     color = Color.White,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Medium
@@ -348,6 +388,53 @@ fun PlayerScreen(
                                     fontWeight = FontWeight.Medium
                                 )
                             }
+                        }
+                    }
+
+                    if (isAuxLoading) {
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.7f),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 40.dp, bottom = 40.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    color = AccentGold,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    "Connectant amb el directe...",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+
+                    auxError?.let { error ->
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.8f),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, Color.Red.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(24.dp)
+                        ) {
+                            Text(
+                                text = error,
+                                color = Color.Red,
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
                         }
                     }
 
@@ -613,6 +700,119 @@ fun PlayerScreen(
             }
         }
     }
+
+    savedAudioPrompt?.let { profile ->
+        SavedAudioProfileDialog(
+            channelName = currentChannelName,
+            profile = profile,
+            onUseChannelAudio = viewModel::dismissSavedAudioPrompt,
+            onUseSavedRadio = { viewModel.applySavedAudioProfile(profile) }
+        )
+    }
+}
+
+/**
+ * Diàleg que apareix en tornar a un canal que té una ràdio guardada.
+ */
+@Composable
+private fun SavedAudioProfileDialog(
+    channelName: String,
+    profile: ChannelAudioProfile,
+    onUseChannelAudio: () -> Unit,
+    onUseSavedRadio: () -> Unit
+) {
+    val focusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        delay(300)
+        try {
+            focusRequester.requestFocus()
+        } catch (_: Exception) {
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onUseChannelAudio,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false
+        )
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.8f)
+                .wrapContentHeight(),
+            shape = RoundedCornerShape(20.dp),
+            color = DialogBg,
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
+        ) {
+            Column(
+                modifier = Modifier.padding(28.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
+            ) {
+                Column {
+                    Text(
+                        text = "ÀUDIO GUARDAT",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = AccentGold,
+                        letterSpacing = 2.sp
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = channelName,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Text(
+                    text = "Quin àudio vols escoltar?",
+                    fontSize = 13.sp,
+                    color = TextSecondary,
+                    lineHeight = 19.sp
+                )
+
+                Surface(
+                    color = Color.White.copy(alpha = 0.06f),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(
+                        text = "${profile.sourceName} · ${profile.delaySeconds} s",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    )
+                }
+
+                // Sempre un al costat de l'altre: no fem servir els botons
+                // de l'AlertDialog, que poden passar a una segona línia.
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SecondaryButton(
+                        text = "Àudio del canal",
+                        onClick = onUseChannelAudio,
+                        modifier = Modifier.weight(1f)
+                    )
+                    PrimaryButton(
+                        text = profile.sourceName,
+                        onClick = onUseSavedRadio,
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(focusRequester)
+                    )
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -651,7 +851,10 @@ fun PlayerIconButton(
 }
 
 /**
- * Selector de retard d'àudio. Permet sincronitzar l'àudio amb la imatge (0-180 segons).
+ * Selector de retard de sincronització.
+ *
+ * Els valors negatius (-1 a -15) endarrereixen el vídeo. Els positius
+ * (1 a 180) endarrereixen l'àudio auxiliar. El 0 no aplica cap retard.
  */
 @Composable
 fun AudioDelaySelector(
@@ -662,23 +865,35 @@ fun AudioDelaySelector(
     val listState = rememberLazyListState()
     val focusRequester = remember { FocusRequester() }
 
-    // Auto-scroll i focus a l'element seleccionat actualment
+    val minDelay = DelayLimits.MIN_VIDEO_DELAY_SECONDS
+    val maxDelay = DelayLimits.MAX_AUDIO_DELAY_SECONDS
+    val delayCount = maxDelay - minDelay + 1
+    val currentIndex = (currentDelay - minDelay).coerceIn(0, delayCount - 1)
+
+    // Auto-scroll i focus a l'element seleccionat actualment. Deixem uns
+    // quants valors negatius visibles a l'esquerra perquè, amb el 0 enfocat,
+    // la fletxa esquerra porti directament a -1.
     LaunchedEffect(currentDelay) {
         delay(300)
-        if (currentDelay in 0..180) {
-            try {
-                listState.scrollToItem(currentDelay)
-                delay(100)
-                focusRequester.requestFocus()
-            } catch (_: Exception) {}
+        try {
+            val scrollIndex = (currentIndex - 3).coerceAtLeast(0)
+            listState.scrollToItem(scrollIndex)
+            delay(150)
+            focusRequester.requestFocus()
+        } catch (_: Exception) {
         }
     }
 
-    val currentAuxUrl = viewModel.audioTracks.collectAsState().value
-        .find { it.groupIndex == -2 && it.isSelected }?.label?.removeSuffix(" (Extern)")
+    val tracks by viewModel.audioTracks.collectAsState()
+    val currentAuxName = tracks
+        .find { it.isSelected && (it.groupIndex == -2 || it.groupIndex == -3) }
+        ?.label
+        ?.removeSuffix(" (Extern)")
+        ?.removeSuffix(" (YouTube)")
     val showDelaySelector by viewModel.showDelaySelector.collectAsState()
+    val isAuxLoading by viewModel.isAuxLoading.collectAsState()
     val selectorTitle = if (showDelaySelector) {
-        "RETARD DE L'ÀUDIO ${if (currentAuxUrl != null) "($currentAuxUrl)" else ""}"
+        "RETARD D'ÀUDIO I VÍDEO ${if (currentAuxName != null) "($currentAuxName)" else ""}"
     } else {
         "SELECCIONAR PISTA D'ÀUDIO"
     }
@@ -696,6 +911,24 @@ fun AudioDelaySelector(
             letterSpacing = 2.sp
         )
 
+        if (isAuxLoading) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                CircularProgressIndicator(
+                    color = AccentGold,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    "Connectant amb el directe...",
+                    color = Color.White.copy(alpha = 0.65f),
+                    fontSize = 12.sp
+                )
+            }
+        }
+
         LazyRow(
             state = listState,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -703,7 +936,8 @@ fun AudioDelaySelector(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.height(80.dp)
         ) {
-            items(181) { seconds ->
+            items(delayCount) { index ->
+                val seconds = minDelay + index
                 val isSelected = seconds == currentDelay
                 val interactionSource = remember { MutableInteractionSource() }
                 val isFocused by interactionSource.collectIsFocusedAsState()
@@ -740,7 +974,7 @@ fun AudioDelaySelector(
         }
 
         Text(
-            text = "Escolleix el retard per sincronitzar-lo amb la imatge.",
+            text = "Negatiu: endarrereix el vídeo. Positiu: endarrereix l'àudio. 0: sense retard.",
             color = Color.White.copy(alpha = 0.6f),
             fontSize = 12.sp
         )
@@ -757,20 +991,33 @@ fun AudioTrackSelector(
 ) {
     val tracks by viewModel.audioTracks.collectAsState()
     val showDelaySelector by viewModel.showDelaySelector.collectAsState()
-    val currentAuxUrl = tracks.find { it.groupIndex == -2 && it.isSelected }?.label?.removeSuffix(" (Extern)")
+    val isCheckingYouTube by viewModel.isCheckingYouTube.collectAsState()
+    val currentAuxName = tracks
+        .find { it.isSelected && (it.groupIndex == -2 || it.groupIndex == -3) }
+        ?.label
+        ?.removeSuffix(" (Extern)")
+        ?.removeSuffix(" (YouTube)")
     val selectorTitle = if (showDelaySelector) {
-        "RETARD DE L'ÀUDIO ${if (currentAuxUrl != null) "($currentAuxUrl)" else ""}"
+        "RETARD DE L'ÀUDIO ${if (currentAuxName != null) "($currentAuxName)" else ""}"
     } else {
         "SELECCIONAR PISTA D'ÀUDIO"
     }
     val firstItemFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
+        viewModel.clearAuxError()
+        viewModel.refreshYouTubeRadios()
         if (tracks.isNotEmpty()) {
             delay(200)
             try {
                 firstItemFocusRequester.requestFocus()
             } catch (_: Exception) {}
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            viewModel.cancelYouTubeCheck()
         }
     }
 
@@ -787,12 +1034,33 @@ fun AudioTrackSelector(
             letterSpacing = 2.sp
         )
 
+        if (isCheckingYouTube) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                CircularProgressIndicator(
+                    color = AccentGold,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    "Comprovant directes de YouTube...",
+                    color = Color.White.copy(alpha = 0.65f),
+                    fontSize = 12.sp
+                )
+            }
+        }
+
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             contentPadding = PaddingValues(horizontal = 32.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            itemsIndexed(tracks) { index, track ->
+            itemsIndexed(
+                items = tracks,
+                key = { _, track -> "${track.groupIndex}-${track.sourceId ?: track.trackIndex}" }
+            ) { index, track ->
                 val isSelected = track.isSelected
                 val interactionSource = remember { MutableInteractionSource() }
                 val isFocused by interactionSource.collectIsFocusedAsState()
