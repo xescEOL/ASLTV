@@ -1,7 +1,5 @@
 package com.xesc.asltv.ui.screens.channels
 
-import android.content.Intent
-import android.net.Uri
 import androidx.activity.compose.BackHandler
 import android.widget.Toast
 import androidx.compose.animation.*
@@ -45,6 +43,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavHostController
+import com.xesc.asltv.acestream.AceStreamContent
+import com.xesc.asltv.acestream.AceStreamEngineManager
 import com.xesc.asltv.ui.navigation.Screen
 import coil.compose.AsyncImage
 import coil.compose.SubcomposeAsyncImage
@@ -55,6 +55,7 @@ import com.xesc.asltv.ui.components.AppUpdateDialog
 import com.xesc.asltv.ui.components.MirrorDialog
 import com.xesc.asltv.ui.themes.*
 import com.xesc.asltv.utils.FlagHelper
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -71,17 +72,26 @@ fun ChannelsScreen(navController: NavHostController, isTV: Boolean) {
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
 
-    // Gestió dels esdeveniments de navegació (IPTV interna vs AceStream externa)
+    val scope = rememberCoroutineScope()
+    var aceStreamPreparing by remember { mutableStateOf(false) }
+    var aceStreamPreparingName by remember { mutableStateOf<String?>(null) }
+
+    // Escalfament del motor AceStream en obrir l'aplicació: si no hi ha cap
+    // motor extern, s'inicia l'intern per tenir-lo a punt abans de triar canal.
+    LaunchedEffect(Unit) {
+        AceStreamEngineManager.warmUp(context.applicationContext)
+    }
+
+    // Gestió dels esdeveniments de navegació (IPTV interna vs AceStream intern)
     LaunchedEffect(Unit) {
         viewModel.navigationEvents.collect { navEvent ->
             val url = navEvent.url
             val name = navEvent.name
             val logo = navEvent.logo
             val cleanUrl = url.trim()
-            val isAceStream = cleanUrl.startsWith("acestream://", ignoreCase = true) ||
-                    (cleanUrl.length == 40 && cleanUrl.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' })
+            val contentId = AceStreamContent.extractId(cleanUrl)
 
-            if (!isAceStream) {
+            if (contentId == null) {
                 // Reproducció IPTV mitjançant el reproductor intern de l'app
                 navController.navigate(Screen.Player.createRoute(url, name, logo)) {
                     popUpTo(Screen.Channels.route) {
@@ -90,19 +100,37 @@ fun ChannelsScreen(navController: NavHostController, isTV: Boolean) {
                     launchSingleTop = true
                 }
             } else {
-                // Reproducció AceStream mitjançant una aplicació externa (ex: AceStream Engine)
-                val intentUrl = if (cleanUrl.length == 40 && !cleanUrl.contains("://")) {
-                    "acestream://$cleanUrl"
-                } else {
-                    cleanUrl
-                }
-                try {
-                    context.startActivity(
-                        Intent(Intent.ACTION_VIEW, Uri.parse(intentUrl))
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (aceStreamPreparing) return@collect
+                aceStreamPreparing = true
+                aceStreamPreparingName = name
+                scope.launch {
+                    val result = AceStreamEngineManager.prepare(
+                        context.applicationContext,
+                        contentId
                     )
-                } catch (_: Exception) {
-                    Toast.makeText(context, "No s'ha pogut obrir AceStream. Està instal·lat?", Toast.LENGTH_SHORT).show()
+                    result.onSuccess { playback ->
+                        navController.navigate(
+                            Screen.Player.createRoute(
+                                url = playback.url,
+                                name = name,
+                                logo = logo,
+                                source = "acestream://$contentId"
+                            )
+                        ) {
+                            popUpTo(Screen.Channels.route) {
+                                saveState = true
+                            }
+                            launchSingleTop = true
+                        }
+                    }.onFailure { error ->
+                        Toast.makeText(
+                            context,
+                            error.message ?: "No s'ha pogut iniciar el motor AceStream",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                    aceStreamPreparing = false
+                    aceStreamPreparingName = null
                 }
             }
         }
@@ -179,6 +207,55 @@ fun ChannelsScreen(navController: NavHostController, isTV: Boolean) {
             onDismiss = {
                 viewModel.dismissAppUpdate()
             }
+        )
+    }
+
+    // Preparació del motor AceStream (intern o extern)
+    if (aceStreamPreparing) {
+        AlertDialog(
+            onDismissRequest = { },
+            containerColor = DialogBg,
+            shape = RoundedCornerShape(18.dp),
+            title = {
+                Text(
+                    text = "AceStream",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = AccentGold,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "Preparant el motor...",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        if (!aceStreamPreparingName.isNullOrBlank()) {
+                            Text(
+                                text = aceStreamPreparingName.orEmpty(),
+                                color = TextMuted,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Text(
+                            text = "Si ja tens un motor AceStream en marxa, s'utilitzarà aquest.",
+                            color = TextMuted,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            },
+            confirmButton = { }
         )
     }
 }

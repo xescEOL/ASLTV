@@ -90,8 +90,8 @@ També es pot veure l'estat «Comprovant directes de YouTube...» al selector.
 - Si un canal té diversos directes simultanis, s'escull el primer que apareix a la
   pestanya de directes.
 - El delay positiu (àudio) arriba fins a 180 s. El delay negatiu (vídeo) arriba
-  fins a -15 s.
-- En HLS, el vídeo només pot anar 15 s enrere si la finestra DVR del canal ho
+  fins a -25 s.
+- En HLS, el vídeo només pot anar 25 s enrere si la finestra DVR del canal ho
   permet. Amb finestres molt curtes el retard es pot perdre en reconnectar; en
   TS/progressiu depèn del buffer local.
 - Els valors de delay no es guarden al JSON: viuen a DataStore, associats al canal

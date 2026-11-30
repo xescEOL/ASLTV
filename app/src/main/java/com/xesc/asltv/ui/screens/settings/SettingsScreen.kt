@@ -58,6 +58,12 @@ fun SettingsScreen(navController: NavHostController, isTV: Boolean) {
     ) {
         Text("Configuració", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White)
         Text("Gestiona llistes, preferències i actualitzacions", fontSize = 13.sp, color = TextMuted)
+        Text(
+            "ASLTV Versió ${BuildConfig.VERSION_NAME}",
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = AccentGold
+        )
 
         SectionTitle("LLISTES DE CANALS")
         if (uiState.savedLists.isEmpty()) {
@@ -112,18 +118,12 @@ fun SettingsScreen(navController: NavHostController, isTV: Boolean) {
             }
         }
 
-        Card(
-            shape = RoundedCornerShape(12.dp),
-            colors = CardDefaults.cardColors(containerColor = SurfaceCard),
-            border = androidx.compose.foundation.BorderStroke(1.dp, DividerColor),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(modifier = Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column {
-                    Text("ASLTV Versió ${BuildConfig.VERSION_NAME}", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
-                }
-            }
-        }
+        Spacer(Modifier.height(8.dp))
+        AceStreamSettingsSection(context = context)
+
+        Spacer(Modifier.height(8.dp))
+        ManualContentSection(navController = navController, context = context)
+
         Spacer(Modifier.height(24.dp))
     }
 

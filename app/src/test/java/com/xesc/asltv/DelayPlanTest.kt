@@ -18,8 +18,8 @@ class DelayPlanTest {
 
     @Test
     fun increasingNegativeDelayPausesMoreVideo() {
-        val plan = planDelayChange(-5, -15)
-        assertEquals(10, plan.videoPauseSeconds)
+        val plan = planDelayChange(-5, -25)
+        assertEquals(20, plan.videoPauseSeconds)
         assertEquals(0, plan.videoCatchUpSeconds)
     }
 
@@ -32,8 +32,8 @@ class DelayPlanTest {
 
     @Test
     fun removingNegativeDelaySpeedsVideoUp() {
-        val plan = planDelayChange(-15, 0)
-        assertEquals(15, plan.videoCatchUpSeconds)
+        val plan = planDelayChange(-25, 0)
+        assertEquals(25, plan.videoCatchUpSeconds)
         assertEquals(0, plan.videoPauseSeconds)
     }
 
@@ -71,10 +71,10 @@ class DelayPlanTest {
 
     @Test
     fun limitsAreEnforced() {
-        assertEquals(-15, DelayLimits.clamp(-99))
+        assertEquals(-25, DelayLimits.clamp(-99))
         assertEquals(180, DelayLimits.clamp(999))
         assertEquals(0, DelayLimits.clamp(0))
-        assertEquals(15, planDelayChange(0, -99).videoPauseSeconds)
+        assertEquals(25, planDelayChange(0, -99).videoPauseSeconds)
         assertEquals(180, planDelayChange(0, 999).audioPauseSeconds)
     }
 }

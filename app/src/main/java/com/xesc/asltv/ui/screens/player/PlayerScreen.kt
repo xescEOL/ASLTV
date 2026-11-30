@@ -68,6 +68,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
 import com.xesc.asltv.MainActivity
+import com.xesc.asltv.acestream.AceStreamEngineManager
 import com.xesc.asltv.data.model.ChannelAudioProfile
 import com.xesc.asltv.ui.components.PrimaryButton
 import com.xesc.asltv.ui.components.SecondaryButton
@@ -94,6 +95,7 @@ fun PlayerScreen(
     url: String,
     initialName: String? = null,
     initialLogo: String? = null,
+    initialSource: String? = null,
     onBack: () -> Unit
 ) {
     // --- ESTAT I VIEWMODEL ---
@@ -110,6 +112,7 @@ fun PlayerScreen(
     val isAuxLoading by viewModel.isAuxLoading.collectAsState()
     val auxError by viewModel.auxError.collectAsState()
     val savedAudioPrompt by viewModel.savedAudioPrompt.collectAsState()
+    val catalogBlocked by AceStreamEngineManager.catalogBlocked.collectAsState()
 
     // Estat de la UI local
     var showAudioTracks by remember { mutableStateOf(false) }
@@ -161,7 +164,9 @@ fun PlayerScreen(
             }
         }
     }
-    val currentChannelUrl = currentChannel?.url ?: url
+    // Per als canals AceStream, la URL de reproducció és local i pot canviar
+    // de port. La clau del perfil ha de fer servir l'enllaç original estable.
+    val currentChannelUrl = currentChannel?.url ?: initialSource ?: url
     val channelKey = remember(profileChannelName, currentChannelUrl) {
         ChannelKey.from(profileChannelName, currentChannelUrl)
     }
@@ -232,6 +237,7 @@ fun PlayerScreen(
     DisposableEffect(Unit) {
         onDispose {
             viewModel.releasePlayer()
+            AceStreamEngineManager.clearCatalogBlocked()
             MainActivity.isPlayerFullScreen = false
         }
     }
@@ -709,6 +715,84 @@ fun PlayerScreen(
             onUseSavedRadio = { viewModel.applySavedAudioProfile(profile) }
         )
     }
+
+    if (catalogBlocked) {
+        CatalogBlockedDialog(
+            onDismiss = {
+                AceStreamEngineManager.clearCatalogBlocked()
+                onBack()
+            }
+        )
+    }
+}
+
+@Composable
+private fun CatalogBlockedDialog(onDismiss: () -> Unit) {
+    val focusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        delay(300)
+        try {
+            focusRequester.requestFocus()
+        } catch (_: Exception) {
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false
+        )
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.78f)
+                .wrapContentHeight(),
+            shape = RoundedCornerShape(20.dp),
+            color = DialogBg,
+            border = androidx.compose.foundation.BorderStroke(
+                1.dp,
+                Color.White.copy(alpha = 0.12f)
+            )
+        ) {
+            Column(
+                modifier = Modifier.padding(28.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
+            ) {
+                Text(
+                    text = "CONTINGUT BLOQUEJAT",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = AccentGold,
+                    letterSpacing = 2.sp
+                )
+                Text(
+                    text = "Aquest contingut no es pot reproduir perquè el catàleg " +
+                            "d'AceStream està bloquejat en aquesta xarxa per una ordre " +
+                            "judicial relacionada amb LaLiga.\n\n" +
+                            "Activa la VPN que trobaràs a la secció d'aplicacions per " +
+                            "intentar saltar el bloqueig.",
+                    fontSize = 14.sp,
+                    lineHeight = 21.sp,
+                    color = TextSecondary
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    PrimaryButton(
+                        text = "Entesos",
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .width(170.dp)
+                            .focusRequester(focusRequester)
+                    )
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -853,7 +937,7 @@ fun PlayerIconButton(
 /**
  * Selector de retard de sincronització.
  *
- * Els valors negatius (-1 a -15) endarrereixen el vídeo. Els positius
+ * Els valors negatius (-1 a -25) endarrereixen el vídeo. Els positius
  * (1 a 180) endarrereixen l'àudio auxiliar. El 0 no aplica cap retard.
  */
 @Composable

@@ -42,17 +42,20 @@ fun NavGraph(navController: NavHostController, isTV: Boolean) {
             arguments = listOf(
                 navArgument("url") { type = NavType.StringType },
                 navArgument("name") { type = NavType.StringType; nullable = true; defaultValue = null },
-                navArgument("logo") { type = NavType.StringType; nullable = true; defaultValue = null }
+                navArgument("logo") { type = NavType.StringType; nullable = true; defaultValue = null },
+                navArgument("source") { type = NavType.StringType; nullable = true; defaultValue = null }
             )
         ) { backStackEntry ->
             val url = backStackEntry.arguments?.getString("url") ?: ""
             val name = backStackEntry.arguments?.getString("name")
             val logo = backStackEntry.arguments?.getString("logo")
+            val source = backStackEntry.arguments?.getString("source")
 
             PlayerScreen(
                 url = url,
                 initialName = name,
                 initialLogo = logo,
+                initialSource = source,
                 onBack = { navController.popBackStack() }
             )
         }

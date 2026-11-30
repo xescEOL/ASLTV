@@ -157,7 +157,11 @@ class PlayerViewModel @Inject constructor(
     private var auxPlayer: ExoPlayer? = null
     private var lastUrl: String? = null
     private var watchdogJob: Job? = null
+    private var retryJob: Job? = null
+    private var retryAttempt = 0
     private var delayJob: Job? = null
+    private var pendingAuxStartJob: Job? = null
+    private var auxStartPending = false
     private var youtubeCheckJob: Job? = null
     private var youtubeResolveJob: Job? = null
     private var audioTracksJob: Job? = null
@@ -190,6 +194,7 @@ class PlayerViewModel @Inject constructor(
 
     private lateinit var mediaSourceFactory: DefaultMediaSourceFactory
     private lateinit var dataSourceFactory: androidx.media3.datasource.DataSource.Factory
+    private lateinit var aceStreamDataSourceFactory: androidx.media3.datasource.DataSource.Factory
     private lateinit var extractorsFactory: DefaultExtractorsFactory
     private lateinit var okHttpClient: OkHttpClient
 
@@ -251,6 +256,16 @@ class PlayerViewModel @Inject constructor(
 
         this.mediaSourceFactory = DefaultMediaSourceFactory(application, extractorsFactory)
             .setDataSourceFactory(dataSourceFactory)
+
+        // Un motor AceStream pot trigar 20-60 s a trobar peers i començar a
+        // enviar dades. La resta de canals conserven el timeout curt.
+        val aceStreamClient = okHttpClient.newBuilder()
+            .readTimeout(180, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        val aceStreamHttpFactory = OkHttpDataSource.Factory(aceStreamClient)
+            .setUserAgent("Mozilla/5.0")
+        this.aceStreamDataSourceFactory =
+            androidx.media3.datasource.DefaultDataSource.Factory(application, aceStreamHttpFactory)
     }
 
     private fun setupPlayer(application: Application) {
@@ -259,7 +274,11 @@ class PlayerViewModel @Inject constructor(
             .setEnableDecoderFallback(true)
 
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(30000, 60000, 1000, 2000)
+            // El motor fa 12 s de prebuffer propi. Després de començar,
+            // ExoPlayer continua fins als 60 s de buffer. Si ha de tornar a
+            // omplir després d'un micro tall, espera 5 s en lloc de 2 s:
+            // així no reprèn amb tan poc marge i no encadena talls.
+            .setBufferDurationsMs(15000, 60000, 1000, 5000)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
@@ -269,6 +288,10 @@ class PlayerViewModel @Inject constructor(
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
             .build().apply {
                 playWhenReady = true
+                // Manté la CPU i el Wi-Fi desperts mentre el reproductor
+                // està en marxa, també amb un motor extern. Sense això,
+                // l'estalvi d'energia de la TV pot fer salts de xarxa.
+                setWakeMode(C.WAKE_MODE_NETWORK)
                 addListener(object : Player.Listener {
                     override fun onTracksChanged(tracks: Tracks) {
                         updateAudioTracks(tracks)
@@ -280,17 +303,27 @@ class PlayerViewModel @Inject constructor(
                         _isLoading.value = state == Player.STATE_BUFFERING
                         if (state == Player.STATE_READY) {
                             _playbackError.value = null
+                            retryAttempt = 0
+                            retryJob?.cancel()
+                            retryJob = null
                             startWatchdog()
                         } else if (state == Player.STATE_ENDED) {
-                            retryPlayback()
+                            retryPlayback("el directe ha acabat")
                         }
                     }
 
                     override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                         _isLoading.value = false
-                        android.util.Log.e("PlayerViewModel", "Error reproducció: ${error.errorCodeName}")
+                        val host = runCatching {
+                            lastUrl?.let { android.net.Uri.parse(it).host }
+                        }.getOrNull()
+                        android.util.Log.e(
+                            TAG,
+                            "Error reproducció: ${error.errorCodeName} host=$host " +
+                                    "cause=${error.cause?.message}"
+                        )
                         _playbackError.value = "Error: ${error.errorCodeName}. Reconnectant..."
-                        retryPlayback()
+                        retryPlayback(error.errorCodeName)
                     }
                 })
             }
@@ -307,7 +340,7 @@ class PlayerViewModel @Inject constructor(
                     val pos = player.currentPosition
                     if (pos == lastPosition && pos != 0L) {
                         if (++stallCount >= 2) {
-                            retryPlayback()
+                            retryPlayback("watchdog: posició aturada")
                             break
                         }
                     } else {
@@ -319,12 +352,22 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    private fun retryPlayback() {
-        lastUrl?.let { url ->
-            viewModelScope.launch(Dispatchers.Main) {
-                delay(2000)
-                playUrl(url)
-            }
+    private fun retryPlayback(reason: String) {
+        val url = lastUrl ?: return
+        // No reconnectem en bucle cada 2 s: si el motor està reconstruint el
+        // pool, cada reconnexió torna a començar al directe i perd el marge.
+        retryJob?.cancel()
+        retryAttempt = (retryAttempt + 1).coerceAtMost(4)
+        val delayMs = when (retryAttempt) {
+            1 -> 2_000L
+            2 -> 4_000L
+            3 -> 8_000L
+            else -> 12_000L
+        }
+        Log.w(TAG, "Reintent de reproducció #$retryAttempt d'aquí a ${delayMs}ms: $reason")
+        retryJob = viewModelScope.launch(Dispatchers.Main) {
+            delay(delayMs)
+            playUrl(url, fromRetry = true)
         }
     }
 
@@ -336,7 +379,8 @@ class PlayerViewModel @Inject constructor(
             _playbackError.value = null
 
             val isKnownStream = url.contains("streamtheworld") || url.contains("icecast") ||
-                    url.contains("acestream://") || url.contains("127.0.0.1")
+                    url.contains("acestream://") || url.contains("127.0.0.1") ||
+                    url.contains("/ace/getstream") || url.contains("/streams/ace/")
 
             if (isKnownStream) {
                 launch(Dispatchers.Main) {
@@ -415,7 +459,16 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    private fun playUrl(url: String, contentType: String? = null) {
+    private fun playUrl(
+        url: String,
+        contentType: String? = null,
+        fromRetry: Boolean = false
+    ) {
+        if (!fromRetry) {
+            retryJob?.cancel()
+            retryJob = null
+            retryAttempt = 0
+        }
         audioSelectionGeneration++
         resetDelayState()
         lastUrl = url
@@ -429,14 +482,21 @@ class PlayerViewModel @Inject constructor(
 
         val urlLower = url.lowercase()
         val isHls = urlLower.contains(".m3u8") || contentType?.contains("mpegurl") == true
-        val isRadio = !isHls && (contentType?.startsWith("audio/") == true ||
+        val isAceStream = urlLower.contains("/ace/getstream") || urlLower.contains("/streams/ace/")
+        val isRadio = !isHls && !isAceStream && (contentType?.startsWith("audio/") == true ||
                 listOf(".mp3", ".aac", "stream", "audio", "radio").any { urlLower.contains(it) })
 
         val mimeType = when {
             isHls -> MimeTypes.APPLICATION_M3U8
+            isAceStream -> MimeTypes.VIDEO_MP2T
             isRadio && urlLower.contains(".aac") -> MimeTypes.AUDIO_AAC
             isRadio -> MimeTypes.AUDIO_MPEG
             else -> null
+        }
+
+        if (isAceStream) {
+            val host = runCatching { android.net.Uri.parse(url).host }.getOrNull()
+            Log.i(TAG, "AceStream: reproduint URL local host=$host mime=$mimeType")
         }
 
         exoPlayer?.let { player ->
@@ -457,10 +517,18 @@ class PlayerViewModel @Inject constructor(
                 )
                 .build()
 
-            val mediaSource = if (isRadio && !isHls) {
-                ProgressiveMediaSource.Factory(dataSourceFactory, extractorsFactory).createMediaSource(mediaItem)
-            } else {
-                mediaSourceFactory.createMediaSource(mediaItem)
+            val mediaSource = when {
+                isAceStream -> ProgressiveMediaSource.Factory(
+                    aceStreamDataSourceFactory,
+                    extractorsFactory
+                ).createMediaSource(mediaItem)
+
+                isRadio && !isHls -> ProgressiveMediaSource.Factory(
+                    dataSourceFactory,
+                    extractorsFactory
+                ).createMediaSource(mediaItem)
+
+                else -> mediaSourceFactory.createMediaSource(mediaItem)
             }
 
             player.setMediaSource(mediaSource)
@@ -544,6 +612,8 @@ class PlayerViewModel @Inject constructor(
             .setBufferDurationsMs(200000, 240000, 1000, 2000)
             .build()
         val created = ExoPlayer.Builder(getApplication()).setLoadControl(auxLoadControl).build()
+        // També manté la xarxa desperta mentre només sona la ràdio auxiliar.
+        created.setWakeMode(C.WAKE_MODE_NETWORK)
         created.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 when (state) {
@@ -733,8 +803,8 @@ class PlayerViewModel @Inject constructor(
 
             val url = currentAuxUrl
             if (url != null) {
-                playAuxAudio(
-                    url,
+                queueAuxStart(
+                    url = url,
                     isYouTube = true,
                     mimeType = currentAuxMime,
                     isLive = currentAuxIsLive
@@ -784,8 +854,8 @@ class PlayerViewModel @Inject constructor(
                 currentAuxVideoUrl = stream.videoUrl ?: videoUrl
                 currentAuxMime = stream.mimeType
                 currentAuxIsLive = stream.isLive
-                playAuxAudio(
-                    stream.url,
+                queueAuxStart(
+                    url = stream.url,
                     isYouTube = true,
                     mimeType = stream.mimeType,
                     isLive = stream.isLive
@@ -808,6 +878,7 @@ class PlayerViewModel @Inject constructor(
     }
 
     private fun restoreMainAudio() {
+        cancelPendingAuxStart()
         cancelDelayForAuxStop()
         _isAuxLoading.value = false
         auxRetryCount = 0
@@ -860,6 +931,15 @@ class PlayerViewModel @Inject constructor(
 
         if (currentAuxType == AuxType.EXTERNAL) {
             regularAudioDelay = clamped
+        }
+
+        // Si l'àudio encara espera que el vídeo estigui reproduint-se, només
+        // guardem el valor. S'aplicarà en arrencar l'àudio, no ara.
+        if (auxStartPending) {
+            if (currentAuxType == AuxType.YOUTUBE || currentAuxType == AuxType.EXTERNAL) {
+                saveCurrentAudioProfile()
+            }
+            return
         }
 
         // Els valors negatius sempre es poden aplicar (pausant el vídeo).
@@ -1219,6 +1299,72 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Espera que el vídeo principal estigui realment reproduint-se abans
+     * d'arrencar l'àudio auxiliar. Així el delay es compta sempre des del
+     * vídeo, no des del moment en què encara estava carregant.
+     */
+    private fun queueAuxStart(
+        url: String,
+        isYouTube: Boolean,
+        mimeType: String?,
+        isLive: Boolean
+    ) {
+        pendingAuxStartJob?.cancel()
+        auxStartPending = true
+        _isAuxLoading.value = true
+
+        pendingAuxStartJob = viewModelScope.launch(Dispatchers.Main.immediate) {
+            val videoReady = awaitMainVideoPlaying()
+            if (!videoReady) {
+                auxStartPending = false
+                _isAuxLoading.value = false
+                return@launch
+            }
+            if (!_isAuxActive.value ||
+                currentAuxType == AuxType.NONE ||
+                currentAuxUrl != url
+            ) {
+                auxStartPending = false
+                return@launch
+            }
+
+            auxStartPending = false
+            playAuxAudio(
+                url = url,
+                isYouTube = isYouTube,
+                mimeType = mimeType,
+                isLive = isLive
+            )
+        }
+    }
+
+    private fun cancelPendingAuxStart() {
+        pendingAuxStartJob?.cancel()
+        pendingAuxStartJob = null
+        auxStartPending = false
+    }
+
+    private suspend fun awaitMainVideoPlaying(): Boolean {
+        // Els canals sense vídeo no han d'esperar una imatge que no existeix.
+        if (_isAudioOnly.value) return true
+
+        while (true) {
+            val player = exoPlayer ?: return false
+            val state = runCatching { player.playbackState }.getOrElse { return false }
+            val playing = runCatching { player.isPlaying }.getOrDefault(false)
+
+            if (state == Player.STATE_ENDED) return false
+            if (_isAudioOnly.value) return true
+            if (state == Player.STATE_READY && playing) {
+                // Deixa un marge curt perquè el primer fotograma arribi.
+                delay(300)
+                return true
+            }
+            delay(100)
+        }
+    }
+
     private fun startExternalRadio(
         stationUrl: String,
         stationName: String,
@@ -1249,7 +1395,12 @@ class PlayerViewModel @Inject constructor(
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
             .build()
-        playAuxAudio(stationUrl)
+        queueAuxStart(
+            url = stationUrl,
+            isYouTube = false,
+            mimeType = null,
+            isLive = false
+        )
         updateAudioTracks(player.currentTracks)
 
         if (saveProfile) saveCurrentAudioProfile()
@@ -1314,8 +1465,8 @@ class PlayerViewModel @Inject constructor(
                     currentAuxVideoUrl = stream.videoUrl ?: videoUrl
                     currentAuxMime = stream.mimeType
                     currentAuxIsLive = stream.isLive
-                    playAuxAudio(
-                        stream.url,
+                    queueAuxStart(
+                        url = stream.url,
                         isYouTube = true,
                         mimeType = stream.mimeType,
                         isLive = stream.isLive
@@ -1383,6 +1534,7 @@ class PlayerViewModel @Inject constructor(
     private fun stopAuxAudio() {
         youtubeResolveJob?.cancel()
         youtubeResolveJob = null
+        cancelPendingAuxStart()
         cancelDelayForAuxStop()
         _isAuxLoading.value = false
         auxRetryCount = 0
@@ -1586,8 +1738,12 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun releasePlayer() {
+        cancelPendingAuxStart()
         resetDelayState()
         watchdogJob?.cancel()
+        retryJob?.cancel()
+        retryJob = null
+        retryAttempt = 0
         youtubeCheckJob?.cancel()
         youtubeResolveJob?.cancel()
         audioTracksJob?.cancel()

@@ -19,6 +19,13 @@
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
 
+    <!-- Motor AceStream intern -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+
     <!-- Android TV -->
     <uses-feature
         android:name="android.software.leanback"
@@ -32,11 +39,14 @@
     <queries>
         <package android:name="org.acestream.node.web" />
         <package android:name="org.free.aceserve" />
+        <package android:name="org.acestream.media" />
     </queries>
 
     <application
         android:name=".AceStreamTVApp"
         android:allowBackup="true"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_logo_tv"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_logo_tv_round"
@@ -205,6 +215,17 @@
             </intent-filter>
 
         </activity>
+
+        <!-- Motor AceStream intern (Outpace) -->
+        <service
+            android:name=".acestream.AceStreamEngineService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:stopWithTask="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Executa un motor local de streaming P2P AceStream per als canals integrats d'ASLTV." />
+        </service>
 
         <!-- FileProvider -->
         <provider
