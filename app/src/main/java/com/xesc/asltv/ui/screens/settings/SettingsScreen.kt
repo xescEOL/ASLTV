@@ -119,7 +119,19 @@ fun SettingsScreen(navController: NavHostController, isTV: Boolean) {
         }
 
         Spacer(Modifier.height(8.dp))
-        AceStreamSettingsSection(context = context)
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            if (maxWidth >= 840.dp) {
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Box(Modifier.weight(1f)) { AceStreamSettingsSection(context = context) }
+                    Box(Modifier.weight(1f)) { WarpTunnelSection() }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AceStreamSettingsSection(context = context)
+                    WarpTunnelSection()
+                }
+            }
+        }
 
         Spacer(Modifier.height(8.dp))
         ManualContentSection(navController = navController, context = context)

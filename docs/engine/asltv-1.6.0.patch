@@ -1,0 +1,600 @@
+diff --git a/crates/ace-engine/src/acestream_search/service.rs b/crates/ace-engine/src/acestream_search/service.rs
+index b2c7071..c803e7b 100644
+--- a/crates/ace-engine/src/acestream_search/service.rs
++++ b/crates/ace-engine/src/acestream_search/service.rs
+@@ -37,7 +37,7 @@ impl Transport for HttpTransport {
+             // Whole-operation/per-host timeout or caller cancellation drops DNS,
+             // connect and body futures. Never use environment proxies or redirects.
+             let (_sender, cancel) = watch::channel(false);
+-            let mut body = http_fetch::open(
++            let mut body = http_fetch::open_control(
+                 &url,
+                 policy,
+                 FetchLimits {
+diff --git a/crates/ace-engine/src/cli.rs b/crates/ace-engine/src/cli.rs
+index 2e3ac27..e5aefa2 100644
+--- a/crates/ace-engine/src/cli.rs
++++ b/crates/ace-engine/src/cli.rs
+@@ -453,6 +453,7 @@ async fn run_play(args: PlayArgs) -> Result<(), Box<dyn std::error::Error>> {
+     crate::outbound_proxy::validate_proxy_config(&config)?;
+     ace_swarm::proxy::install(&config.proxy);
+     crate::outbound_proxy::install_catalog_proxy_from_env()?;
++    ace_swarm::control_routes::install_from_env()?;
+     if !config.peer_policy.is_private() {
+         ace_swarm::catalog_hosts::install(&config.catalog_hosts);
+     }
+diff --git a/crates/ace-engine/src/runtime.rs b/crates/ace-engine/src/runtime.rs
+index d654e22..09c63a7 100644
+--- a/crates/ace-engine/src/runtime.rs
++++ b/crates/ace-engine/src/runtime.rs
+@@ -868,6 +868,7 @@ pub async fn build_runtime(
+     // Before any provider, listener or announcer opens a socket.
+     ace_swarm::proxy::install(&config.proxy);
+     crate::outbound_proxy::install_catalog_proxy_from_env()?;
++    ace_swarm::control_routes::install_from_env()?;
+     if !config.peer_policy.is_private() {
+         ace_swarm::catalog_hosts::install(&config.catalog_hosts);
+     }
+diff --git a/crates/ace-swarm/Cargo.toml b/crates/ace-swarm/Cargo.toml
+index 184a879..7b02b0c 100644
+--- a/crates/ace-swarm/Cargo.toml
++++ b/crates/ace-swarm/Cargo.toml
+@@ -16,7 +16,7 @@ bytes = "1"
+ rand = "0.10"
+ sha1 = "0.11"
+ base64ct = { version = "1.8", features = ["alloc"] }
+-reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
++reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "socks"] }
+ # Preserve the ring TLS provider so musl builds do not need AWS-LC's CMake toolchain.
+ rustls = { version = "0.23", default-features = false, features = ["ring"] }
+ # Retain bundled trust roots for portable binaries without a system CA store.
+diff --git a/crates/ace-swarm/src/control_routes.rs b/crates/ace-swarm/src/control_routes.rs
+new file mode 100644
+index 0000000..b7ee3e4
+--- /dev/null
++++ b/crates/ace-swarm/src/control_routes.rs
+@@ -0,0 +1,326 @@
++//! Selects which control-plane destinations may use the catalog-only proxy.
++//!
++//! The file is written by the embedding app (`OUTPACE_CONTROL_ROUTES`). It can
++//! change at runtime; the mtime is checked before each decision, so a refreshed
++//! block list applies without restarting the engine or the proxy.
++//!
++//! Lines are domains, IPs or CIDRs. Blank lines and `#`/`//` comments are
++//! ignored. Private, loopback, link-local, multicast and `*.local` targets are
++//! always refused, even if the file lists them.
++
++use std::collections::HashSet;
++use std::fs;
++use std::net::{IpAddr, Ipv6Addr};
++use std::path::{Path, PathBuf};
++use std::sync::{Mutex, OnceLock};
++use std::time::SystemTime;
++
++static CONFIGURED_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
++static STATE: OnceLock<Mutex<State>> = OnceLock::new();
++
++#[derive(Default, Debug, PartialEq, Eq)]
++pub struct Routes {
++    domains: Vec<String>,
++    ips: HashSet<IpAddr>,
++    cidrs: Vec<(IpAddr, u8)>,
++}
++
++impl Routes {
++    pub fn parse(text: &str) -> Self {
++        let mut routes = Self::default();
++        for raw in text.lines() {
++            let line = raw.split('#').next().unwrap_or_default().trim();
++            if line.is_empty() || line.starts_with("//") {
++                continue;
++            }
++            if let Some((network, prefix)) = line.split_once('/') {
++                if let (Ok(ip), Ok(prefix)) = (network.parse::<IpAddr>(), prefix.parse::<u8>()) {
++                    let max = if ip.is_ipv4() { 32 } else { 128 };
++                    if prefix <= max && !is_local_ip(ip) {
++                        routes.cidrs.push((ip, prefix));
++                    }
++                }
++                continue;
++            }
++            if let Ok(ip) = line.parse::<IpAddr>() {
++                if !is_local_ip(ip) {
++                    routes.ips.insert(ip);
++                }
++                continue;
++            }
++            if let Some(domain) = sanitize_domain(line) {
++                routes.domains.push(domain);
++            }
++        }
++        routes.domains.sort();
++        routes.domains.dedup();
++        routes
++            .cidrs
++            .sort_by_key(|(ip, prefix)| (ip.to_string(), *prefix));
++        routes.cidrs.dedup();
++        routes
++    }
++
++    pub fn allows_host(&self, host: &str) -> bool {
++        let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
++        if host.is_empty() || is_local_name(&host) {
++            return false;
++        }
++        if let Ok(ip) = host.parse::<IpAddr>() {
++            return self.allows_ip(ip);
++        }
++        self.domains
++            .iter()
++            .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
++    }
++
++    pub fn allows_ip(&self, ip: IpAddr) -> bool {
++        if is_local_ip(ip) {
++            return false;
++        }
++        if self.ips.contains(&ip) {
++            return true;
++        }
++        self.cidrs
++            .iter()
++            .any(|(network, prefix)| cidr_contains(*network, *prefix, ip))
++    }
++}
++
++struct State {
++    modified: Option<SystemTime>,
++    loaded: bool,
++    allow_all: bool,
++    routes: Routes,
++}
++
++impl Default for State {
++    fn default() -> Self {
++        Self {
++            modified: None,
++            loaded: false,
++            allow_all: false,
++            routes: Routes::default(),
++        }
++    }
++}
++
++/// Install the path from `OUTPACE_CONTROL_ROUTES`. Missing values preserve the
++/// previous behaviour (all control calls may use the catalog proxy).
++pub fn install_from_env() -> Result<(), Box<dyn std::error::Error>> {
++    let path = std::env::var("OUTPACE_CONTROL_ROUTES")
++        .ok()
++        .map(|value| value.trim().to_owned())
++        .filter(|value| !value.is_empty())
++        .map(PathBuf::from);
++    let _ = CONFIGURED_PATH.set(path);
++    Ok(())
++}
++
++/// Whether a control host/domain may use the catalog proxy.
++pub fn allows_host(host: &str) -> bool {
++    let Some(path) = CONFIGURED_PATH.get().and_then(|path| path.as_deref()) else {
++        return true;
++    };
++    let state = STATE.get_or_init(|| Mutex::new(State::default()));
++    let mut guard = state.lock().unwrap_or_else(|poison| poison.into_inner());
++    guard.refresh(path);
++    guard.allow_all || guard.routes.allows_host(host)
++}
++
++/// Whether a control IP may use the catalog proxy.
++pub fn allows_ip(ip: IpAddr) -> bool {
++    let Some(path) = CONFIGURED_PATH.get().and_then(|path| path.as_deref()) else {
++        return true;
++    };
++    let state = STATE.get_or_init(|| Mutex::new(State::default()));
++    let mut guard = state.lock().unwrap_or_else(|poison| poison.into_inner());
++    guard.refresh(path);
++    guard.allow_all || guard.routes.allows_ip(ip)
++}
++
++impl State {
++    fn refresh(&mut self, path: &Path) {
++        let modified = fs::metadata(path).and_then(|meta| meta.modified()).ok();
++        if self.loaded && modified == self.modified {
++            return;
++        }
++        match fs::read_to_string(path) {
++            Ok(text) => {
++                self.routes = Routes::parse(&text);
++                self.modified = modified;
++                self.loaded = true;
++                self.allow_all = false;
++            }
++            Err(error) => {
++                if !self.loaded {
++                    // The app may still be writing the first file. Preserve the old
++                    // "all control through the proxy" behaviour until it appears.
++                    crate::alog!(
++                        "[control-routes] {} not readable ({error}); allowing control proxy",
++                        path.display()
++                    );
++                    self.allow_all = true;
++                }
++            }
++        }
++    }
++}
++
++fn sanitize_domain(raw: &str) -> Option<String> {
++    let mut value = raw.trim().to_ascii_lowercase();
++    for prefix in ["https://", "http://", "||", "*."] {
++        value = value.strip_prefix(prefix).unwrap_or(&value).to_owned();
++    }
++    let value = value
++        .split('/')
++        .next()
++        .unwrap_or_default()
++        .trim_end_matches('.')
++        .to_owned();
++    if value.is_empty() || value.len() > 253 || is_local_name(&value) {
++        return None;
++    }
++    if !value.contains('.') || value.starts_with('.') || value.ends_with('.') {
++        return None;
++    }
++    for label in value.split('.') {
++        if label.is_empty()
++            || label.len() > 63
++            || label.starts_with('-')
++            || label.ends_with('-')
++            || !label
++                .bytes()
++                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
++        {
++            return None;
++        }
++    }
++    Some(value)
++}
++
++fn is_local_name(host: &str) -> bool {
++    host == "localhost"
++        || host.ends_with(".local")
++        || host.ends_with(".localhost")
++        || host.ends_with(".lan")
++        || host.ends_with(".home.arpa")
++}
++
++fn is_local_ip(ip: IpAddr) -> bool {
++    if let IpAddr::V6(ipv6) = ip {
++        if let Some(ipv4) = ipv6.to_ipv4_mapped() {
++            return is_local_ip(IpAddr::V4(ipv4));
++        }
++    }
++    match ip {
++        IpAddr::V4(ip) => {
++            ip.is_private()
++                || ip.is_loopback()
++                || ip.is_link_local()
++                || ip.is_broadcast()
++                || ip.is_multicast()
++                || ip.is_unspecified()
++        }
++        IpAddr::V6(ip) => {
++            ip.is_loopback()
++                || ip.is_unspecified()
++                || ip.is_multicast()
++                || is_unique_local_v6(ip)
++                || is_link_local_v6(ip)
++        }
++    }
++}
++
++fn is_unique_local_v6(ip: Ipv6Addr) -> bool {
++    (ip.octets()[0] & 0xfe) == 0xfc
++}
++
++fn is_link_local_v6(ip: Ipv6Addr) -> bool {
++    ip.segments()[0] & 0xffc0 == 0xfe80
++}
++
++fn cidr_contains(network: IpAddr, prefix: u8, candidate: IpAddr) -> bool {
++    match (network, candidate) {
++        (IpAddr::V4(network), IpAddr::V4(candidate)) => {
++            let shift = 32u32.saturating_sub(u32::from(prefix));
++            let mask = if shift == 0 {
++                u32::MAX
++            } else {
++                u32::MAX << shift
++            };
++            (u32::from(network) & mask) == (u32::from(candidate) & mask)
++        }
++        (IpAddr::V6(network), IpAddr::V6(candidate)) => {
++            let shift = 128u32.saturating_sub(u32::from(prefix));
++            let mask = if shift == 0 {
++                u128::MAX
++            } else {
++                u128::MAX << shift
++            };
++            (u128::from(network) & mask) == (u128::from(candidate) & mask)
++        }
++        _ => false,
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn parses_domains_ips_cidrs_and_ignores_comments() {
++        let routes = Routes::parse(
++            "# comment\napi.acestream.me\n*.Example.COM/path\n1.2.3.4\n10.0.0.0/8\n192.0.2.0/24\n::1\n2001:db8::/32\n",
++        );
++        assert!(routes.allows_host("api.acestream.me"));
++        assert!(routes.allows_host("a.api.acestream.me."));
++        assert!(routes.allows_host("example.com"));
++        assert!(routes.allows_ip("1.2.3.4".parse().unwrap()));
++        assert!(routes.allows_ip("192.0.2.9".parse().unwrap()));
++        assert!(routes.allows_ip("2001:db8::5".parse().unwrap()));
++        assert!(!routes.allows_ip("192.168.1.2".parse().unwrap()));
++        assert!(!routes.allows_ip("10.1.2.3".parse().unwrap()));
++        assert!(!routes.allows_ip("::1".parse().unwrap()));
++        assert!(!routes.allows_host("localhost"));
++        assert!(!routes.allows_host("tv.local"));
++    }
++
++    #[test]
++    fn cidr_boundaries_are_correct() {
++        assert!(cidr_contains(
++            "192.0.2.0".parse().unwrap(),
++            24,
++            "192.0.2.255".parse().unwrap()
++        ));
++        assert!(!cidr_contains(
++            "192.0.2.0".parse().unwrap(),
++            24,
++            "192.0.3.1".parse().unwrap()
++        ));
++        assert!(cidr_contains(
++            "2001:db8::".parse().unwrap(),
++            32,
++            "2001:db8:ffff::1".parse().unwrap()
++        ));
++        assert!(!cidr_contains(
++            "2001:db8::".parse().unwrap(),
++            32,
++            "2001:db9::1".parse().unwrap()
++        ));
++    }
++
++    #[test]
++    fn private_and_local_entries_are_never_kept() {
++        let routes = Routes::parse(
++            "192.168.0.0/16\n10.0.0.0/8\n172.16.0.0/12\n*.local\nfc00::/7\nfe80::/10\n",
++        );
++        assert!(!routes.allows_ip("192.168.1.1".parse().unwrap()));
++        assert!(!routes.allows_ip("10.0.0.1".parse().unwrap()));
++        assert!(!routes.allows_ip("172.16.1.1".parse().unwrap()));
++        assert!(!routes.allows_ip("fc00::1".parse().unwrap()));
++        assert!(!routes.allows_ip("fe80::1".parse().unwrap()));
++        assert!(!routes.allows_ip("::ffff:192.168.1.9".parse().unwrap()));
++        assert!(!routes.allows_host("router.local"));
++    }
++}
+diff --git a/crates/ace-swarm/src/http_fetch.rs b/crates/ace-swarm/src/http_fetch.rs
+index e2642cc..b98d128 100644
+--- a/crates/ace-swarm/src/http_fetch.rs
++++ b/crates/ace-swarm/src/http_fetch.rs
+@@ -362,6 +362,33 @@ pub async fn open(
+     open_pinned(url, addr, limits, cancel, AttemptOptions::default()).await
+ }
+ 
++/// Open a control-plane URL through the catalog proxy when the destination is
++/// allowed by the dynamic route list. Media/HLS callers keep using [`open`].
++pub async fn open_control(
++    url: &FetchUrl,
++    policy: FetchPolicy,
++    limits: FetchLimits,
++    cancel: watch::Receiver<bool>,
++) -> Result<GuardedBody, FetchError> {
++    let host = normalized_host(&url.0)?;
++    if let Some(proxy) = crate::proxy::catalog_proxy_url() {
++        if crate::control_routes::allows_host(host) {
++            let placeholder = SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), 0);
++            let options = AttemptOptions {
++                proxy: Some(proxy),
++                ..AttemptOptions::default()
++            };
++            match open_pinned(url, placeholder, limits, cancel.clone(), options).await {
++                Ok(body) => return Ok(body),
++                Err(error) => crate::alog!(
++                    "[control] selective HTTP proxy failed: {error:?}; falling back to the direct path"
++                ),
++            }
++        }
++    }
++    open(url, policy, limits, cancel).await
++}
++
+ #[derive(Default)]
+ struct AttemptOptions {
+     resource: bool,
+@@ -370,6 +397,7 @@ struct AttemptOptions {
+     deadline: Option<tokio::time::Instant>,
+     pool: Option<ResourceClientPool>,
+     policy: FetchPolicy,
++    proxy: Option<String>,
+     #[cfg(test)]
+     tls_root: Option<Vec<u8>>,
+ }
+@@ -480,7 +508,6 @@ fn build_client(
+     });
+     let mut builder = reqwest::Client::builder()
+         .tls_certs_only(roots)
+-        .no_proxy()
+         .redirect(reqwest::redirect::Policy::none())
+         .retry(reqwest::retry::never())
+         .referer(false)
+@@ -489,9 +516,16 @@ fn build_client(
+         .no_deflate()
+         .no_zstd()
+         .pool_max_idle_per_host(usize::from(pooled))
+-        .connect_timeout(limits.connect_timeout)
+-        .dns_resolver(Arc::new(NoFallbackDns))
+-        .resolve(normalized_host(&url.0)?, addr);
++        .connect_timeout(limits.connect_timeout);
++    if let Some(proxy) = options.proxy.as_deref() {
++        builder =
++            builder.proxy(reqwest::Proxy::all(proxy).map_err(|_| FetchError::ClientBuildFailed)?);
++    } else {
++        builder = builder
++            .no_proxy()
++            .dns_resolver(Arc::new(NoFallbackDns))
++            .resolve(normalized_host(&url.0)?, addr);
++    }
+     if pooled {
+         builder = builder.pool_idle_timeout(pool::IDLE_LIFETIME);
+     }
+diff --git a/crates/ace-swarm/src/http_fetch/resource.rs b/crates/ace-swarm/src/http_fetch/resource.rs
+index 34773c5..dc3d926 100644
+--- a/crates/ace-swarm/src/http_fetch/resource.rs
++++ b/crates/ace-swarm/src/http_fetch/resource.rs
+@@ -183,6 +183,7 @@ async fn open_resource_inner(
+                     deadline: Some(deadline),
+                     pool: options.pool.clone(),
+                     policy,
++                    proxy: None,
+                     #[cfg(test)]
+                     tls_root: None,
+                 },
+diff --git a/crates/ace-swarm/src/lib.rs b/crates/ace-swarm/src/lib.rs
+index 9eea43c..4547ff1 100644
+--- a/crates/ace-swarm/src/lib.rs
++++ b/crates/ace-swarm/src/lib.rs
+@@ -25,6 +25,7 @@ pub use ace_log::alog;
+ 
+ pub mod catalog_hosts;
+ pub mod catalog_register;
++pub mod control_routes;
+ pub mod dht;
+ pub mod discover;
+ pub mod engine_http;
+diff --git a/crates/ace-swarm/src/proxy.rs b/crates/ace-swarm/src/proxy.rs
+index f5f6dc8..644a60e 100644
+--- a/crates/ace-swarm/src/proxy.rs
++++ b/crates/ace-swarm/src/proxy.rs
+@@ -15,6 +15,7 @@
+ //! the first time a live start finds no peers.
+ 
+ use crate::catalog_hosts::CatalogEndpoint;
++use crate::control_routes;
+ use crate::socks5::{self, Credentials, Socks5Error, TargetAddr};
+ use ace_peer::session::PeerSession;
+ use ace_tracker::codec::{
+@@ -368,6 +369,44 @@ fn catalog_proxy() -> Option<&'static ProxyEndpoint> {
+     CATALOG_PROXY.get()
+ }
+ 
++/// A URL suitable for reqwest's SOCKS5 connector. Unlike `Display`, this
++/// includes credentials; callers must never log it.
++pub fn catalog_proxy_url() -> Option<String> {
++    catalog_proxy().map(ProxyEndpoint::url_with_credentials)
++}
++
++impl ProxyEndpoint {
++    fn url_with_credentials(&self) -> String {
++        let host = if self.host.contains(':') {
++            format!("[{}]", self.host)
++        } else {
++            self.host.clone()
++        };
++        match &self.credentials {
++            Some(credentials) => format!(
++                "socks5h://{}:{}@{}:{}",
++                percent_encode(&credentials.username),
++                percent_encode(&credentials.password),
++                host,
++                self.port
++            ),
++            None => format!("socks5h://{host}:{}", self.port),
++        }
++    }
++}
++
++fn percent_encode(value: &str) -> String {
++    let mut encoded = String::new();
++    for byte in value.as_bytes() {
++        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
++            encoded.push(*byte as char);
++        } else {
++            encoded.push_str(&format!("%{byte:02X}"));
++        }
++    }
++    encoded
++}
++
+ /// Install the process-wide proxy once, before any network activity. `off` installs nothing,
+ /// so the direct path stays exactly as it was.
+ pub fn install(settings: &ProxySettings) {
+@@ -564,6 +603,20 @@ pub async fn connect_peer(endpoint: SocketAddrV4) -> ace_peer::Result<PeerSessio
+ 
+ /// Dial `host:port` for an HTTP request. Through the proxy a host name is resolved remotely.
+ pub(crate) async fn connect_host(host: &str, port: u16) -> std::io::Result<TcpStream> {
++    if let Some(proxy) = catalog_proxy() {
++        if control_routes::allows_host(host) {
++            let target = match host.parse::<IpAddr>() {
++                Ok(ip) => TargetAddr::Ip(SocketAddr::new(ip, port)),
++                Err(_) => TargetAddr::Domain(host, port),
++            };
++            match proxy.connect(target, HANDSHAKE_TIMEOUT).await {
++                Ok(stream) => return Ok(stream),
++                Err(error) => crate::alog!(
++                    "[control] selective proxy connect failed: {error}; falling back to the direct path"
++                ),
++            }
++        }
++    }
+     let Some(i) = active_installed() else {
+         return TcpStream::connect((host, port)).await;
+     };
+@@ -579,14 +632,20 @@ pub(crate) async fn connect_host(host: &str, port: u16) -> std::io::Result<TcpSt
+ /// through the bounded discovery resolver. The caller's per-host timeout bounds all of it.
+ pub(crate) async fn connect_catalog(endpoint: &CatalogEndpoint) -> std::io::Result<TcpStream> {
+     if let Some(proxy) = catalog_proxy() {
+-        match proxy
+-            .connect(catalog_target(endpoint), HANDSHAKE_TIMEOUT)
+-            .await
+-        {
+-            Ok(stream) => return Ok(stream),
+-            Err(error) => crate::alog!(
+-                "[catalog] selective proxy connect failed: {error}; falling back to the direct path"
+-            ),
++        let allowed = match endpoint {
++            CatalogEndpoint::Ip(address) => control_routes::allows_ip(address.ip()),
++            CatalogEndpoint::Name { host, .. } => control_routes::allows_host(host),
++        };
++        if allowed {
++            match proxy
++                .connect(catalog_target(endpoint), HANDSHAKE_TIMEOUT)
++                .await
++            {
++                Ok(stream) => return Ok(stream),
++                Err(error) => crate::alog!(
++                    "[catalog] selective proxy connect failed: {error}; falling back to the direct path"
++                ),
++            }
+         }
+     }
+     let Some(i) = active_installed() else {
+diff --git a/crates/ace-swarm/src/resolve.rs b/crates/ace-swarm/src/resolve.rs
+index f9a72a0..f9f65ae 100644
+--- a/crates/ace-swarm/src/resolve.rs
++++ b/crates/ace-swarm/src/resolve.rs
+@@ -1411,7 +1411,7 @@ pub async fn transport_bytes_from_url(url: &str) -> Result<Vec<u8>, ResolveError
+     let (_cancel_tx, cancel) = tokio::sync::watch::channel(false);
+     // Shared transport mode retains the finite request/body budget after DNS;
+     // source-only status/header/frame restrictions do not apply here.
+-    let response = http_fetch::open(&parsed, policy, transport_fetch_limits(), cancel)
++    let response = http_fetch::open_control(&parsed, policy, transport_fetch_limits(), cancel)
+         .await
+         .map_err(transport_fetch_error)?;
+     collect_transport(response).await

@@ -1,5 +1,9 @@
 # Outpace 1.5.3: motor intern
 
+> Aquest document descriu el motor de la **1.5.3**. Per a la 1.6.0, que
+> afegeix el proxy de catàleg selectiu, vegeu
+> [`outpace-1.6.0.md`](outpace-1.6.0.md).
+
 ASLTV 1.5.3 inclou **Outpace 1.4.0+fix634.1**, un build propi sobre el
 commit `6d0b8b982a6c7ecd9740d6f50d76f4797bb57c80` de `main`
 (30/11/2026). Aquesta base ja porta les correccions #605, #607, #608,

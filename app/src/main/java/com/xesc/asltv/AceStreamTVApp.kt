@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import com.xesc.asltv.utils.ApkInstaller
+import com.xesc.asltv.warp.WarpTunnelManager
 import com.xesc.asltv.worker.ListSyncWorker
 import dagger.hilt.android.HiltAndroidApp
 import javax.inject.Inject
@@ -24,6 +25,10 @@ class AceStreamTVApp : Application(), Configuration.Provider {
         // Neteja de fitxers APK temporals en iniciar l'aplicació per alliberar espai.
         ApkInstaller.cleanOldApks(this, maxAgeDays = 0)
         
+        // Prepara el túnel WARP selectiu. L'arrencada automàtica es fa des de
+        // MainActivity, perquè els processos de fons no iniciïn el túnel.
+        WarpTunnelManager.initialize(this)
+
         // Programa la tasca periòdica de sincronització de llistes de canals.
         ListSyncWorker.schedule(this)
     }

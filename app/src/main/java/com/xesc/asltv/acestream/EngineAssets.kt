@@ -12,12 +12,15 @@ import java.security.MessageDigest
  * Build propi sobre el commit 6d0b8b98 (main, 30/11/2026) amb les
  * correccions #626, #629, #634 i #635 d'Outpace: memòria de caiguda del
  * catàleg, redescoberta amb un sol upstream, sonda abans de substituir
- * peers i estalvi d'allocacions. No hi ha pedaços locals addicionals.
- * Les sumes SHA-256 es comproven després d'extreure'ls dels assets.
+ * peers i estalvi d'allocacions. A més, el pedaç local
+ * `OUTPACE_CATALOG_PROXY` i `OUTPACE_CONTROL_ROUTES` envien només el
+ * control seleccionat (catàleg, APIs, registre i descriptors) pel túnel
+ * WARP selectiu; la resta de trànsit queda directe. Les sumes
+ * SHA-256 es comproven després d'extreure'ls dels assets.
  */
 object EngineAssets {
 
-    const val OUTPACE_VERSION = "1.4.0+fix634.1"
+    const val OUTPACE_VERSION = "1.4.0+fix634.3"
 
     data class EngineAbi(
         val name: String,
@@ -30,21 +33,21 @@ object EngineAssets {
         name = "arm64-v8a",
         assetName = "outpace-arm64-v8a",
         is64Bit = true,
-        sha256 = "ec6075b30868531fb2ba2f6cf237bfecf275294387ef35fba86ac83b42059016"
+        sha256 = "bf6ec8d002a769f9374f0c1886ce41fa7b6ec8d8819535757a6ab83ffd4218ad"
     )
 
     val ARMV7 = EngineAbi(
         name = "armeabi-v7a",
         assetName = "outpace-armeabi-v7a",
         is64Bit = false,
-        sha256 = "beb34295339e69bdd5db951b6863ffabf34dadc4333235024aa801b54567ab3c"
+        sha256 = "c06c4dbd6cba6e8e5a2ece37894323bd61a6e8f61ce12e4f5274654173632a75"
     )
 
     val X86_64 = EngineAbi(
         name = "x86_64",
         assetName = "outpace-x86_64",
         is64Bit = true,
-        sha256 = "65e39e40bbba4fad6e3c88633eeab4a25b765aca311a58e1def935590865ec42"
+        sha256 = "93317ab0d8155f976e149a213a5bba689afdfbd583c87f1466f89fa7e8b9ab01"
     )
 
     /**

@@ -13,8 +13,8 @@ android {
         applicationId = "com.xesc.asltv"
         minSdk = 26
         targetSdk = 36
-        versionCode = 15
-        versionName = "1.5.3"
+        versionCode = 16
+        versionName = "1.6.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
@@ -103,6 +103,8 @@ dependencies {
     implementation(libs.work.runtime.ktx)
     implementation(libs.datastore.preferences)
     implementation(libs.gson)
+    // X25519 per generar les claus WireGuard de WARP sense biblioteques natives.
+    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
     implementation(libs.coroutines.android)
     implementation("com.google.android.material:material:1.9.0")
     implementation("androidx.appcompat:appcompat:1.6.1")

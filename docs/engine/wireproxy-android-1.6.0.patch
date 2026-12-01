@@ -1,0 +1,35 @@
+diff --git a/cmd/wireproxy/main.go b/cmd/wireproxy/main.go
+index e993e88..e286c11 100644
+--- a/cmd/wireproxy/main.go
++++ b/cmd/wireproxy/main.go
+@@ -9,6 +9,7 @@ import (
+ 	"os"
+ 	"os/exec"
+ 	"os/signal"
++	"runtime"
+ 	"strconv"
+ 	"syscall"
+ 
+@@ -87,6 +88,11 @@ func tlsFilePaths(routines []wireproxy.RoutineSpawner) []string {
+ }
+ 
+ func lock(stage string, roFilles ...string) {
++	// Android's seccomp policy kills the process with SIGSYS on the Landlock
++	// syscalls, so BestEffort cannot detect them as unsupported.
++	if runtime.GOOS == "android" {
++		return
++	}
+ 	switch stage {
+ 	case "boot":
+ 		exePath := executablePath()
+@@ -164,6 +170,10 @@ func extractPort(addr string) uint16 {
+ }
+ 
+ func lockNetwork(sections []wireproxy.RoutineSpawner, infoAddr *string) {
++	// Android seccomp kills Landlock net restrictions with SIGSYS too.
++	if runtime.GOOS == "android" {
++		return
++	}
+ 	var rules []landlock.Rule
+ 	if infoAddr != nil && *infoAddr != "" {
+ 		rules = append(rules, landlock.BindTCP(extractPort(*infoAddr)))

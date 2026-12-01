@@ -25,6 +25,7 @@ import com.xesc.asltv.ui.navigation.NavGraph
 import com.xesc.asltv.ui.components.*
 import com.xesc.asltv.ui.themes.*
 import com.xesc.asltv.utils.DeviceDetector
+import com.xesc.asltv.warp.WarpTunnelManager
 import dagger.hilt.android.AndroidEntryPoint
 import com.xesc.asltv.ui.navigation.Screen
 import kotlinx.coroutines.delay
@@ -70,7 +71,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val isTV = DeviceDetector.isAndroidTV(this)
-        
+
+        // Només en obrir l'app: si el túnel està activat i no hi ha cap VPN
+        // externa, s'inicia el wireproxy selectiu. No es comprova per canal.
+        WarpTunnelManager.startIfEnabled()
+
         setContent {
             AceStreamTVTheme {
                 Surface(modifier = Modifier.fillMaxSize(), color = Color.Black) {

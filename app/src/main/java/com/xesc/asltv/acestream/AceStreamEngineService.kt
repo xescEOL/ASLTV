@@ -147,6 +147,13 @@ class AceStreamEngineService : Service() {
                         "connexions=${environment["OUTPACE_MAX_PARALLEL_CONNECT"]}, " +
                         "port mapping=${environment["OUTPACE_ENABLE_PORT_MAPPING"]}"
             )
+            AceStreamEngineManager.addLog(
+                if (environment.containsKey("OUTPACE_CATALOG_PROXY")) {
+                    "Control: túnel WARP selectiu (la resta de trànsit va directe)"
+                } else {
+                    "Control: connexió directa"
+                }
+            )
 
             AceStreamEngineManager.updateInternal(
                 InternalEngineState.STARTING,
