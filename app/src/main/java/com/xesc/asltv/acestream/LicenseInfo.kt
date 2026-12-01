@@ -11,7 +11,7 @@ object LicenseInfo {
 
     const val ASLTV_SOURCE_URL = "https://github.com/xesc/asltv"
     const val OUTPACE_SOURCE_URL =
-        "https://github.com/outpace-stream/outpace-engine/tree/39f2d68e3bcb60b7d708abbda587a8a7b8c73c30"
+        "https://github.com/outpace-stream/outpace-engine/tree/6d0b8b982a6c7ecd9740d6f50d76f4797bb57c80"
     const val NEWPIPE_SOURCE_URL = "https://github.com/TeamNewPipe/NewPipeExtractor"
 
     const val SUMMARY = """
@@ -23,9 +23,10 @@ MOTOR ACESTREAM INCLÒS
 Outpace Engine ${EngineAssets.OUTPACE_VERSION}
 Llicència: GNU Affero General Public License v3.0 o posterior.
 Codi font: $OUTPACE_SOURCE_URL
-Els binaris inclosos són un build del commit 39f2d68 (correccions
-#605, #608 i #609) amb l'ajustament de timeout de catàleg d'ASLTV.
-El canvi és al fitxer docs/outpace-fix601.md del codi font d'ASLTV.
+Els binaris inclosos són un build del commit 6d0b8b98 (correccions
+#605/#607/#608/#609/#611) amb les correccions #626/#629/#634/#635. El
+pedaç complet és a docs/engine/asltv-1.5.3.patch i el detall a
+docs/outpace-1.5.3.md del codi font d'ASLTV.
 
 ALTRES COMPONENTS
 NewPipe Extractor: GPL-3.0.

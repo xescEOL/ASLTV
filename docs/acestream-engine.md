@@ -61,7 +61,7 @@ selecció i la recuperació de peers són codi d'Outpace. Sí que elimina els
 talls causats pel buffer curt del client i per l'estalvi d'energia del
 dispositiu.
 
-### Correcció de peers endarrerits
+### Correccions de peers, planificador i catàleg
 
 La versió 1.4.0 d'Outpace tenia un problema conegut ([issue #601]):
 en canals amb molts peers, el pool s'omplia de peers que anaven endarrerits
@@ -70,14 +70,23 @@ s'esgotava i el canal es tallava al cap de pocs minuts. La correcció
 ([PR #605]) substitueix aquests peers per d'altres de més frescos quan el
 pool és ple.
 
-ASLTV 1.5.2 inclou un build del commit `39f2d68` que ja porta aquesta
-correcció i els ajustos posteriors: **#608** evita tornar a demanar peces
-que no es poden publicar, **#609** espacia els reemplaçaments quan el
-swarm no té res més fresc, i **#607** publica el lag del pool al
-`/status`. També s'ha reduït el timeout de cada host del catàleg de 4 s a
-1,5 s: en xarxes on el catàleg està bloquejat, l'arrencada en fred ja no
-espera ~16 s abans de provar el descriptor desat o BEP-9. El detall és a
-`docs/outpace-fix601.md`.
+ASLTV 1.5.3 inclou un build propi sobre el commit `6d0b8b98`, que ja porta
+la correcció #605, els ajustos #607/#608/#609 i la memòria de caiguda del
+catàleg amb consultes esglaonades (#611). A sobre s'han aplicat:
+
+- **#626**: si l'únic upstream conegut s'encalla, es torna a cercar peers
+  a la DHT en lloc d'esperar només el seu reintent.
+- **#629**: el catàleg continua provant altres hosts si el primer respon
+  amb un descriptor autenticat però no usable.
+- **#634**: abans de substituir un upstream actiu, se'n sondeja un altre
+  i només es fa el canvi si el candidat és més fresc i cobreix el cursor.
+- **#635**: menys allocacions al planificador del pool.
+
+Els timeouts del catàleg es mantenen als valors d'Outpace. Gràcies a
+#611, els hosts es consulten esglaonats i la caiguda es recorda: en una
+xarxa on el catàleg està bloquejat, la primera arrencada en fred espera
+uns 6 s i les següents amb descriptor desat arrenquen sense esperar. El
+detall és a `docs/outpace-1.5.3.md`.
 
 [issue #601]: https://github.com/outpace-stream/outpace-engine/issues/601
 [PR #605]: https://github.com/outpace-stream/outpace-engine/pull/605

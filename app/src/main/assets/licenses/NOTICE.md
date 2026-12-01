@@ -6,16 +6,20 @@ posterior** (`AGPL-3.0-or-later`). El text complet és al fitxer `LICENSE`.
 ## Motor AceStream inclòs
 
 - Projecte: **Outpace Engine**
-- Base: commit `39f2d68e3bcb60b7d708abbda587a8a7b8c73c30` de `main`
-  (30/11/2026), que inclou les correccions **#605**, **#608** i **#609**
-  dels peers endarrerits i de les peces retransmeses per error.
-- Versió mostrada per ASLTV: **1.4.0+fix601.2**
+- Base: commit `6d0b8b982a6c7ecd9740d6f50d76f4797bb57c80` de `main`
+  (30/11/2026), que inclou les correccions **#605**, **#607**, **#608**,
+  **#609** i **#611**.
+- Correccions afegides: **#626** (redescoberta amb un sol upstream),
+  **#629** (failover del catàleg), **#634** (sonda abans de substituir
+  un peer) i **#635** (estalvi d'allocacions).
+- Versió mostrada per ASLTV: **1.4.0+fix634.1**
 - Llicència: **AGPL-3.0-or-later**
 - Codi font:
-  https://github.com/outpace-stream/outpace-engine/tree/39f2d68e3bcb60b7d708abbda587a8a7b8c73c30
+  https://github.com/outpace-stream/outpace-engine/tree/6d0b8b982a6c7ecd9740d6f50d76f4797bb57c80
 - Els binaris `outpace-arm64-v8a`, `outpace-armeabi-v7a` i `outpace-x86_64`
-  són un build d'aquest commit amb l'ajustament de timeout de catàleg
-  documentat a `docs/outpace-fix601.md`.
+  són un build d'aquesta base amb les correccions descrites a
+  `docs/outpace-1.5.3.md`. El pedaç complet és a
+  `docs/engine/asltv-1.5.3.patch`.
 - Les sumes SHA-256 dels binaris inclosos es verifiquen a `EngineAssets.kt`.
 
 ## Altres components

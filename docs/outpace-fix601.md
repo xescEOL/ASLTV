@@ -1,5 +1,9 @@
 # Outpace amb les correccions de peers endarrerits (#601)
 
+> Aquest document descriu el motor de la **1.5.2**. Per a la 1.5.3, que
+> parteix d'una base més nova i afegeix #626/#629/#634/#635, vegeu
+> [`outpace-1.5.3.md`](outpace-1.5.3.md).
+
 ASLTV 1.5.2 inclou un binari d'Outpace compilat del commit
 `39f2d68e3bcb60b7d708abbda587a8a7b8c73c30` de `main`
 (30/11/2026). Incorpora:
