@@ -70,7 +70,7 @@ s'esgotava i el canal es tallava al cap de pocs minuts. La correcció
 ([PR #605]) substitueix aquests peers per d'altres de més frescos quan el
 pool és ple.
 
-ASLTV 1.6.0 inclou un build propi sobre el commit `6d0b8b98`, que ja porta
+ASLTV 1.6.1 inclou un build propi sobre el commit `6d0b8b98`, que ja porta
 la correcció #605, els ajustos #607/#608/#609 i la memòria de caiguda del
 catàleg amb consultes esglaonades (#611). A sobre s'han aplicat:
 
@@ -88,7 +88,7 @@ xarxa on el catàleg està bloquejat, la primera arrencada en fred espera
 uns 6 s i les següents amb descriptor desat arrenquen sense esperar. El
 detall és a `docs/outpace-1.6.0.md`.
 
-A més, la 1.6.0 pot enviar només el control seleccionat (catàleg, APIs,
+A més, la 1.6.1 pot enviar només el control seleccionat (catàleg, APIs,
 registre i descriptors) pel túnel WARP selectiu (`OUTPACE_CATALOG_PROXY` +
 `OUTPACE_CONTROL_ROUTES`), sense enviar-hi el vídeo ni els peers. Vegeu
 [`warp-tunnel.md`](warp-tunnel.md).

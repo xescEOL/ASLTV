@@ -1,6 +1,6 @@
 # Túnel WARP selectiu
 
-ASLTV 1.6.0 incorpora un túnel **WARP/WireGuard selectiu** per al motor
+ASLTV 1.6.1 incorpora un túnel **WARP/WireGuard selectiu** per al motor
 intern. No és una `VpnService` i no crea la icona de VPN d'Android: és un
 `wireproxy` local que només rep el trànsit de control d'Outpace.
 
@@ -40,12 +40,14 @@ directes.
 - En obrir l'app, si el túnel està habilitat i no hi ha cap VPN externa
   activa, s'inicia wireproxy. No es fa cap comprovació en reproduir un
   canal.
-- El commutador **Túnel WARP actiu** està activat per defecte. Si es
-  desactiva, no s'inicia res i el motor funciona exactament com abans,
-  directe. L'estat es desa i es manté entre reinicis fins que el tornis a
-  activar. En desactivar-lo també es buida `control-routes.txt`, de manera
-  que un motor que ja estigués en marxa deixa de fer servir el proxy sense
-  reiniciar-se.
+- El commutador **Iniciar automàticament en obrir l'app** decideix només si
+  el túnel s'encén sol la propera vegada que s'obre ASLTV. No arrenca ni
+  atura el túnel de la sessió actual.
+- Els botons **Activar túnel** / **Aturar túnel** controlen només la sessió
+  actual. Pots aturar-lo ara i deixar l'arrencada automàtica activada, o
+  engegar-lo manualment amb l'arrencada automàtica desactivada. Aturar el
+  túnel buida `control-routes.txt`, de manera que un motor que ja estigués
+  en marxa deixa de fer servir el proxy sense reiniciar-se.
 - Si `ConnectivityManager` detecta una VPN externa en arrencar, ASLTV no
   inicia el túnel intern per no interferir-hi.
 - El botó **Comprovar** fa un `CONNECT` SOCKS5 real a

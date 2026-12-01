@@ -43,10 +43,13 @@ class WarpRepository(context: Context) {
         prefs.edit().remove(KEY_CONFIG).apply()
     }
 
-    fun isEnabled(): Boolean = prefs.getBoolean(KEY_ENABLED, true)
+    fun autoStart(): Boolean = prefs.getBoolean(
+        KEY_AUTO_START,
+        prefs.getBoolean(KEY_ENABLED_LEGACY, true)
+    )
 
-    fun setEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_ENABLED, enabled).apply()
+    fun setAutoStart(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_START, enabled).apply()
     }
 
     fun proxyPort(): Int = prefs.getInt(KEY_PROXY_PORT, 0)
@@ -178,7 +181,8 @@ class WarpRepository(context: Context) {
     companion object {
         private const val PREFS = "warp_prefs"
         private const val KEY_CONFIG = "warp_config"
-        private const val KEY_ENABLED = "warp_enabled"
+        private const val KEY_AUTO_START = "warp_auto_start"
+        private const val KEY_ENABLED_LEGACY = "warp_enabled"
         private const val KEY_PROXY_PORT = "warp_proxy_port"
         private const val KEY_AUTH_USER = "warp_auth_user"
         private const val KEY_AUTH_PASS = "warp_auth_pass"

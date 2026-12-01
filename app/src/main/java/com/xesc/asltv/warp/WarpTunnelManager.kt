@@ -36,7 +36,7 @@ object WarpTunnelManager {
         val state: WarpTunnelState = WarpTunnelState.Disabled,
         val message: String? = null,
         val externalVpn: Boolean = false,
-        val enabled: Boolean = true,
+        val autoStart: Boolean = true,
         val latencyMs: Long? = null,
         val proxyPort: Int? = null,
         val feed: WarpFeedStatus = WarpFeedStatus()
@@ -58,6 +58,7 @@ object WarpTunnelManager {
     @Volatile private var process: Process? = null
     @Volatile private var proxyUrl: String? = null
     @Volatile private var stopping = false
+    @Volatile private var autoStartAttempted = false
 
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
@@ -70,18 +71,22 @@ object WarpTunnelManager {
         feedRepository = WarpFeedRepository(app)
         _state.update {
             it.copy(
-                enabled = repo.isEnabled(),
+                autoStart = repo.autoStart(),
                 feed = WarpFeedStatus(rules = WarpRoutes.bundled(app).size)
             )
         }
     }
 
     /**
-     * S'ha de cridar només en arrencar l'app. No es fa cap comprovació per canal.
+     * Arrencada automàtica en obrir l'app. Només s'intenta una vegada per
+     * procés: si l'usuari atura el túnel, una recreació de l'Activity no el
+     * torna a engegar.
      */
     fun startIfEnabled() {
         val repo = repository ?: return
-        if (!repo.isEnabled()) return
+        if (autoStartAttempted) return
+        autoStartAttempted = true
+        if (!repo.autoStart()) return
         start()
     }
 
@@ -97,11 +102,14 @@ object WarpTunnelManager {
         }
     }
 
-    fun setEnabled(enabled: Boolean) {
+    /**
+     * Només decideix si el túnel s'iniciarà sol la propera vegada que s'obri
+     * l'app. No arrenca ni atura el túnel de la sessió actual.
+     */
+    fun setAutoStart(autoStart: Boolean) {
         val repo = repository ?: return
-        repo.setEnabled(enabled)
-        _state.update { it.copy(enabled = enabled) }
-        if (enabled) start() else stop()
+        repo.setAutoStart(autoStart)
+        _state.update { it.copy(autoStart = autoStart) }
     }
 
     fun refreshFeed() {
@@ -221,10 +229,6 @@ object WarpTunnelManager {
         val context = appContext ?: return
         val repo = repository ?: return
         if (process?.isAlive == true) return
-        if (!repo.isEnabled()) {
-            _state.update { it.copy(state = WarpTunnelState.Disabled) }
-            return
-        }
         if (hasExternalVpn(context)) {
             addLog("VPN externa detectada; no s'inicia el túnel intern.")
             _state.update {
@@ -383,8 +387,8 @@ object WarpTunnelManager {
     private suspend fun refreshFeedOnce(force: Boolean) {
         val feed = feedRepository ?: return
         val status = feed.refresh(force)
-        if (repository?.isEnabled() != true) {
-            // El túnel està desactivat: actualitzem la cache, però no permetem
+        if (_state.value.state != WarpTunnelState.Running) {
+            // El túnel no està actiu: actualitzem la cache, però no permetem
             // que un motor que ja té el proxy instal·lat hi enviï res.
             feed.clearControlRoutes()
         }

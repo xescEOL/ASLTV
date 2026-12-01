@@ -124,12 +124,12 @@ fun WarpTunnelSection() {
                 if (state.state == WarpTunnelState.Running) {
                     PrimaryButton(
                         text = "Aturar túnel",
-                        onClick = { WarpTunnelManager.setEnabled(false) }
+                        onClick = { WarpTunnelManager.stop() }
                     )
                 } else {
                     PrimaryButton(
                         text = if (state.state == WarpTunnelState.Starting) "Connectant..." else "Activar túnel",
-                        onClick = { WarpTunnelManager.setEnabled(true) },
+                        onClick = { WarpTunnelManager.start() },
                         enabled = state.state != WarpTunnelState.Starting
                     )
                 }
@@ -145,20 +145,20 @@ fun WarpTunnelSection() {
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Túnel WARP actiu",
+                        text = "Iniciar automàticament en obrir l'app",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White
                     )
                     Text(
-                        text = "Per defecte activat. Si el desactives, el motor anirà directe fins que el tornis a activar.",
+                        text = "Decideix si el túnel s'encén sol la propera vegada. No afecta el túnel d'aquesta sessió.",
                         fontSize = 10.sp,
                         color = TextMuted
                     )
                 }
                 Switch(
-                    checked = state.enabled,
-                    onCheckedChange = { WarpTunnelManager.setEnabled(it) }
+                    checked = state.autoStart,
+                    onCheckedChange = { WarpTunnelManager.setAutoStart(it) }
                 )
             }
 
@@ -273,7 +273,7 @@ private fun warpStatusSubtitle(
     WarpTunnelState.Starting -> "Registrant o negociant el túnel..."
     WarpTunnelState.ExternalVpn -> "No s'inicia el túnel intern per no interferir-hi."
     is WarpTunnelState.Error -> state.message
-    WarpTunnelState.Disabled -> "Desactivat; el motor anirà directe."
+    WarpTunnelState.Disabled -> "Aturat en aquesta sessió; el motor anirà directe."
 }
 
 private fun formatFeedTime(millis: Long): String =
