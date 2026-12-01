@@ -544,7 +544,7 @@ fun PlayerScreen(
                                         modifier = Modifier
                                             .weight(1f, fill = false)
                                             .background(
-                                                Color.Black.copy(alpha = 0.58f),
+                                                Color.Black.copy(alpha = 0.4f),
                                                 RoundedCornerShape(8.dp)
                                             )
                                             .padding(horizontal = 12.dp, vertical = 6.dp)
