@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -55,6 +56,11 @@ object WarpTunnelManager {
     @Volatile private var proxyUrl: String? = null
     @Volatile private var stopping = false
     @Volatile private var autoStartAttempted = false
+    @Volatile private var autoStartAtLaunch = false
+    @Volatile private var manualStop = false
+    @Volatile private var sessionStartRequested = false
+    @Volatile private var startInFlight = false
+    @Volatile private var lastEnsureAttemptMs = 0L
 
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
@@ -64,29 +70,69 @@ object WarpTunnelManager {
         appContext = app
         val repo = WarpRepository(app)
         repository = repo
+        autoStartAtLaunch = repo.autoStart()
         _state.update { it.copy(autoStart = repo.autoStart()) }
     }
 
     /**
-     * Arrencada automàtica en obrir l'app. Només s'intenta una vegada per
-     * procés: si l'usuari atura el túnel, una recreació de l'Activity no el
-     * torna a engegar.
+     * Arrencada automàtica en obrir l'app. Es decideix una vegada per procés;
+     * si falla per xarxa, [ensureStarted] pot reintentar-ho mentre l'usuari és
+     * a la llista de canals.
      */
     fun startIfEnabled() {
         val repo = repository ?: return
         if (autoStartAttempted) return
         autoStartAttempted = true
-        if (!repo.autoStart()) return
+        autoStartAtLaunch = repo.autoStart()
+        if (!autoStartAtLaunch) return
+        start()
+    }
+
+    /**
+     * Reintenta l'arrencada automàtica si el túnel no està operatiu i no ha
+     * estat aturat manualment per l'usuari. S'ha de cridar periòdicament
+     * mentre la pantalla de canals és visible: cobreix els arrencades en què
+     * Android encara no té xarxa i la primera connexió fa time-out.
+     */
+    fun ensureStarted() {
+        val context = appContext ?: return
+        if (manualStop) return
+        if (!autoStartAtLaunch && !sessionStartRequested) return
+        if (startInFlight) return
+
+        when (_state.value.state) {
+            WarpTunnelState.Starting, WarpTunnelState.Running -> return
+            WarpTunnelState.ExternalVpn -> {
+                if (hasExternalVpn(context)) return
+            }
+            else -> Unit
+        }
+
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastEnsureAttemptMs < 8_000L) return
         start()
     }
 
     fun start() {
+        if (startInFlight) return
+        startInFlight = true
+        manualStop = false
+        sessionStartRequested = true
+        lastEnsureAttemptMs = SystemClock.elapsedRealtime()
         scope.launch {
-            mutex.withLock { startInternal() }
+            mutex.withLock {
+                try {
+                    startInternal()
+                } finally {
+                    startInFlight = false
+                }
+            }
         }
     }
 
     fun stop() {
+        manualStop = true
+        sessionStartRequested = false
         scope.launch {
             mutex.withLock { stopInternal(WarpTunnelState.Disabled) }
         }

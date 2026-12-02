@@ -55,6 +55,9 @@ import com.xesc.asltv.ui.components.AppUpdateDialog
 import com.xesc.asltv.ui.components.MirrorDialog
 import com.xesc.asltv.ui.themes.*
 import com.xesc.asltv.utils.FlagHelper
+import com.xesc.asltv.warp.WarpTunnelManager
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
@@ -80,6 +83,16 @@ fun ChannelsScreen(navController: NavHostController, isTV: Boolean) {
     // motor extern, s'inicia l'intern per tenir-lo a punt abans de triar canal.
     LaunchedEffect(Unit) {
         AceStreamEngineManager.warmUp(context.applicationContext)
+    }
+
+    // Si WARP ha fallat en arrencar (per exemple, perquè el televisor encara
+    // no tenia xarxa), reintenta mentre som a la llista de canals. No fa res
+    // si l'usuari l'ha aturat manualment o si l'arrencada automàtica està off.
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            WarpTunnelManager.ensureStarted()
+            delay(10_000)
+        }
     }
 
     // Gestió dels esdeveniments de navegació (IPTV interna vs AceStream intern)

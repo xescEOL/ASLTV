@@ -46,6 +46,9 @@ segments de vídeo no passen pel proxy.
   engegar-lo manualment amb l'arrencada automàtica desactivada. Aturar el
   túnel atura wireproxy; el motor deixa de tenir proxy i torna al camí
   directe sense reiniciar-se.
+- Si la primera arrencada falla perquè el televisor encara no té xarxa,
+  ASLTV ho reintenta mentre la pantalla de canals és visible. No ho fa si
+  l'usuari ha aturat el túnel manualment.
 - Si `ConnectivityManager` detecta una VPN externa en arrencar, ASLTV no
   inicia el túnel intern per no interferir-hi.
 - El botó **Comprovar** fa un `CONNECT` SOCKS5 real a
