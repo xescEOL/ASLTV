@@ -870,7 +870,7 @@ fun PlayerIconButton(
 /**
  * Selector de retard de sincronització.
  *
- * Els valors negatius (-1 a -25) endarrereixen el vídeo. Els positius
+ * Els valors negatius (-1 a -40) endarrereixen el vídeo. Els positius
  * (1 a 180) endarrereixen l'àudio auxiliar. El 0 no aplica cap retard.
  */
 @Composable

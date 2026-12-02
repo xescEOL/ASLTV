@@ -7,10 +7,10 @@ del **reproductor intern**.
 
 1. Reprodueixes un canal intern (IPTV/HLS/MP3).
 2. Obre el selector d'àudio i tries una ràdio externa o una de YouTube.
-3. Ajustes el delay amb el control habitual, de **-25 a 180 segons**:
+3. Ajustes el delay amb el control habitual, de **-40 a 180 segons**:
    - **0**: sense retard.
    - **1 a 180**: s'endarrereix l'àudio auxiliar (ràdio o YouTube).
-   - **-1 a -25**: s'endarrereix el vídeo del canal.
+   - **-1 a -40**: s'endarrereix el vídeo del canal.
 4. ASLTV guarda per a aquell canal:
    - la ràdio triada,
    - l'URL o l'identificador de la font,

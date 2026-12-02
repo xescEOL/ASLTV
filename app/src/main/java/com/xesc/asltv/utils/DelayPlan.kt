@@ -7,7 +7,7 @@ package com.xesc.asltv.utils
  * pausa) i els positius endarrereixen l'àudio auxiliar (ràdio o YouTube).
  */
 object DelayLimits {
-    const val MIN_VIDEO_DELAY_SECONDS = -25
+    const val MIN_VIDEO_DELAY_SECONDS = -40
     const val MAX_AUDIO_DELAY_SECONDS = 180
 
     fun clamp(seconds: Int): Int =

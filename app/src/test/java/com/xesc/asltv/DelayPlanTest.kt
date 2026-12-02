@@ -71,7 +71,7 @@ class DelayPlanTest {
 
     @Test
     fun limitsAreEnforced() {
-        assertEquals(-25, DelayLimits.clamp(-99))
+        assertEquals(-40, DelayLimits.clamp(-99))
         assertEquals(180, DelayLimits.clamp(999))
         assertEquals(0, DelayLimits.clamp(0))
         assertEquals(25, planDelayChange(0, -99).videoPauseSeconds)
