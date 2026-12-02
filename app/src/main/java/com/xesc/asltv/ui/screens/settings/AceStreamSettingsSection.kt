@@ -18,7 +18,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -31,6 +30,7 @@ import com.xesc.asltv.acestream.LicenseInfo
 import com.xesc.asltv.ui.components.PrimaryButton
 import com.xesc.asltv.ui.components.SecondaryButton
 import com.xesc.asltv.ui.components.SectionTitle
+import com.xesc.asltv.ui.components.TvLogText
 import com.xesc.asltv.ui.themes.AccentGold
 import com.xesc.asltv.ui.themes.DialogBg
 import com.xesc.asltv.ui.themes.DividerColor
@@ -358,16 +358,8 @@ private fun AceStreamLogsDialog(
     onRefresh: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val focusRequester = remember { FocusRequester() }
     val clipboard = LocalClipboardManager.current
     val context = androidx.compose.ui.platform.LocalContext.current
-    LaunchedEffect(Unit) {
-        delay(300)
-        try {
-            focusRequester.requestFocus()
-        } catch (_: Exception) {
-        }
-    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -402,14 +394,14 @@ private fun AceStreamLogsDialog(
                 )
                 Spacer(Modifier.height(12.dp))
                 Text(
+                    text = "Desplaça't amb ↑ / ↓",
+                    fontSize = 9.sp,
+                    color = TextMuted
+                )
+                Spacer(Modifier.height(4.dp))
+                TvLogText(
                     text = logs,
-                    fontSize = 10.sp,
-                    lineHeight = 14.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = TextSecondary,
-                    modifier = Modifier
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState())
+                    modifier = Modifier.weight(1f)
                 )
                 Spacer(Modifier.height(12.dp))
                 Row(
@@ -436,7 +428,6 @@ private fun AceStreamLogsDialog(
                         onClick = onDismiss,
                         modifier = Modifier
                             .width(140.dp)
-                            .focusRequester(focusRequester)
                     )
                 }
             }

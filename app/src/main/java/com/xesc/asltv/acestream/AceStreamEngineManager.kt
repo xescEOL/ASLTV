@@ -66,13 +66,6 @@ object AceStreamEngineManager {
     private val _state = MutableStateFlow(AceStreamEngineState())
     val state: StateFlow<AceStreamEngineState> = _state.asStateFlow()
 
-    private val _catalogBlocked = MutableStateFlow(false)
-    val catalogBlocked: StateFlow<Boolean> = _catalogBlocked.asStateFlow()
-
-    fun clearCatalogBlocked() {
-        _catalogBlocked.value = false
-    }
-
     fun updateInternal(
         state: InternalEngineState,
         port: Int? = null,
@@ -92,9 +85,6 @@ object AceStreamEngineManager {
         synchronized(logs) {
             if (logs.size >= 200) logs.removeFirst()
             logs.addLast(line)
-        }
-        if (line.contains("[catalog] lookup failed", ignoreCase = true)) {
-            _catalogBlocked.value = true
         }
         Log.d(TAG, line)
     }
@@ -226,7 +216,6 @@ object AceStreamEngineManager {
      */
     suspend fun prepare(context: Context, contentId: String): Result<AceStreamPlayback> {
         return prepareMutex.withLock {
-            clearCatalogBlocked()
             val current = _state.value
 
             val external = withContext(Dispatchers.IO) {

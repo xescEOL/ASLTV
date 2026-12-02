@@ -2,20 +2,15 @@ package com.xesc.asltv.ui.screens.settings
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -24,6 +19,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.xesc.asltv.ui.components.PrimaryButton
 import com.xesc.asltv.ui.components.SecondaryButton
 import com.xesc.asltv.ui.components.SectionTitle
+import com.xesc.asltv.ui.components.TvLogText
 import com.xesc.asltv.ui.themes.AccentGold
 import com.xesc.asltv.ui.themes.DialogBg
 import com.xesc.asltv.ui.themes.DividerColor
@@ -34,11 +30,10 @@ import com.xesc.asltv.ui.themes.TextSecondary
 import com.xesc.asltv.warp.WarpAssets
 import com.xesc.asltv.warp.WarpTunnelManager
 import com.xesc.asltv.warp.WarpTunnelState
-import kotlinx.coroutines.delay
 
 /**
- * Control del túnel WARP selectiu. No és una VPN de sistema: només el
- * catàleg d'AceStream surt per WARP.
+ * Control del túnel WARP selectiu. No és una VPN de sistema: tot el
+ * control d'AceStream surt per WARP.
  */
 @Composable
 fun WarpTunnelSection() {
@@ -95,7 +90,7 @@ fun WarpTunnelSection() {
             }
 
             Text(
-                text = "Només el catàleg, les APIs i els descriptors d'AceStream passen per Cloudflare WARP. " +
+                text = "Tot el control d'AceStream (catàleg, APIs, registre i descriptors) passa per Cloudflare WARP. " +
                     "El vídeo, els peers i els trackers continuen anant directes per la teva xarxa.",
                 fontSize = 11.sp,
                 color = TextSecondary
@@ -108,14 +103,6 @@ fun WarpTunnelSection() {
                     color = if (state.state is WarpTunnelState.Error) Color(0xFFEF5350) else TextSecondary
                 )
             }
-
-            Text(
-                text = "Feed automàtic: hayahora.futbol · ${state.feed.rules} regles" +
-                    (state.feed.lastUpdated?.let { " · " + formatFeedTime(it) } ?: "") +
-                    (if (state.feed.fromCache) " · cache" else ""),
-                fontSize = 10.sp,
-                color = if (state.feed.fromCache) AccentGold else TextMuted
-            )
 
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -184,12 +171,6 @@ fun WarpTunnelSection() {
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                 ) {
                     Text("Logs", fontSize = 11.sp, color = AccentGold, fontWeight = FontWeight.SemiBold)
-                }
-                TextButton(
-                    onClick = { WarpTunnelManager.refreshFeed() },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    Text("Refrescar feed", fontSize = 11.sp, color = AccentGold, fontWeight = FontWeight.SemiBold)
                 }
                 TextButton(
                     onClick = { showRenew = true },
@@ -276,26 +257,14 @@ private fun warpStatusSubtitle(
     WarpTunnelState.Disabled -> "Aturat en aquesta sessió; el motor anirà directe."
 }
 
-private fun formatFeedTime(millis: Long): String =
-    java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
-        .format(java.util.Date(millis))
-
 @Composable
 private fun WarpLogsDialog(
     logs: String,
     onRefresh: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val focusRequester = remember { FocusRequester() }
     val clipboard = LocalClipboardManager.current
     val context = androidx.compose.ui.platform.LocalContext.current
-    LaunchedEffect(Unit) {
-        delay(300)
-        try {
-            focusRequester.requestFocus()
-        } catch (_: Exception) {
-        }
-    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -323,12 +292,14 @@ private fun WarpLogsDialog(
                 )
                 Spacer(Modifier.height(12.dp))
                 Text(
+                    text = "Desplaça't amb ↑ / ↓",
+                    fontSize = 9.sp,
+                    color = TextMuted
+                )
+                Spacer(Modifier.height(4.dp))
+                TvLogText(
                     text = logs,
-                    fontSize = 10.sp,
-                    lineHeight = 14.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = TextSecondary,
-                    modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())
+                    modifier = Modifier.weight(1f)
                 )
                 Spacer(Modifier.height(12.dp))
                 Row(
@@ -350,7 +321,7 @@ private fun WarpLogsDialog(
                     SecondaryButton(
                         text = "Tancar",
                         onClick = onDismiss,
-                        modifier = Modifier.width(140.dp).focusRequester(focusRequester)
+                        modifier = Modifier.width(140.dp)
                     )
                 }
             }

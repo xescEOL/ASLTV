@@ -12,7 +12,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -23,8 +22,8 @@ import java.util.concurrent.TimeUnit
 /**
  * Estat i cicle de vida del túnel WARP selectiu.
  *
- * No és una `VpnService`: wireproxy escolta un SOCKS5 local i Outpace només hi
- * envia el control seleccionat (catàleg, APIs, registre i descriptors). Els
+ * No és una `VpnService`: wireproxy escolta un SOCKS5 local i Outpace hi
+ * envia tot el control (catàleg, APIs, registre i descriptors). Els
  * peers, els trackers i el vídeo continuen sortint directes per la xarxa de
  * l'usuari.
  */
@@ -38,8 +37,7 @@ object WarpTunnelManager {
         val externalVpn: Boolean = false,
         val autoStart: Boolean = true,
         val latencyMs: Long? = null,
-        val proxyPort: Int? = null,
-        val feed: WarpFeedStatus = WarpFeedStatus()
+        val proxyPort: Int? = null
     )
 
     private const val TAG = "WarpTunnel"
@@ -53,8 +51,6 @@ object WarpTunnelManager {
 
     private var appContext: Context? = null
     private var repository: WarpRepository? = null
-    private var feedRepository: WarpFeedRepository? = null
-    @Volatile private var feedJob: kotlinx.coroutines.Job? = null
     @Volatile private var process: Process? = null
     @Volatile private var proxyUrl: String? = null
     @Volatile private var stopping = false
@@ -68,13 +64,7 @@ object WarpTunnelManager {
         appContext = app
         val repo = WarpRepository(app)
         repository = repo
-        feedRepository = WarpFeedRepository(app)
-        _state.update {
-            it.copy(
-                autoStart = repo.autoStart(),
-                feed = WarpFeedStatus(rules = WarpRoutes.bundled(app).size)
-            )
-        }
+        _state.update { it.copy(autoStart = repo.autoStart()) }
     }
 
     /**
@@ -111,17 +101,6 @@ object WarpTunnelManager {
         repo.setAutoStart(autoStart)
         _state.update { it.copy(autoStart = autoStart) }
     }
-
-    fun refreshFeed() {
-        scope.launch { refreshFeedOnce(force = true) }
-    }
-
-    fun controlRoutesPath(): String? =
-        if (_state.value.state == WarpTunnelState.Running) {
-            feedRepository?.controlRoutesFile()?.absolutePath
-        } else {
-            null
-        }
 
     fun restart() {
         scope.launch {
@@ -242,11 +221,6 @@ object WarpTunnelManager {
         try {
             addLog("Registrant o recuperant el compte WARP...")
             val config = repo.ensureConfig()
-            val feedRepo = feedRepository ?: WarpFeedRepository(context).also {
-                feedRepository = it
-            }
-            feedRepo.writeCachedRoutes()
-            addLog("Regles de control base: ${WarpRoutes.bundled(context).size}")
             val (user, pass) = repo.credentials()
             val port = findFreePort(repo.proxyPort())
             repo.setProxyPort(port)
@@ -291,7 +265,6 @@ object WarpTunnelManager {
                         )
                     }
                     addLog("Túnel operatiu (${probe.latencyMs} ms)")
-                    startFeedRefresh()
                     return
                 }
                 lastError = probe.message
@@ -301,7 +274,6 @@ object WarpTunnelManager {
         } catch (e: Exception) {
             addLog("Error del túnel: ${e.message}")
             stopProcess()
-            runCatching { feedRepository?.clearControlRoutes() }
             _state.update {
                 it.copy(
                     state = WarpTunnelState.Error(e.message ?: "No s'ha pogut iniciar WARP"),
@@ -315,11 +287,8 @@ object WarpTunnelManager {
 
     private suspend fun stopInternal(next: WarpTunnelState) {
         stopping = true
-        feedJob?.cancel()
-        feedJob = null
         stopProcess()
         proxyUrl = null
-        runCatching { feedRepository?.clearControlRoutes() }
         _state.update {
             it.copy(
                 state = next,
@@ -360,9 +329,6 @@ object WarpTunnelManager {
             if (this@WarpTunnelManager.process === process && !this@WarpTunnelManager.stopping) {
                 addLog("wireproxy ha sortit amb codi $code")
                 proxyUrl = null
-                feedJob?.cancel()
-                feedJob = null
-                scope.launch { feedRepository?.clearControlRoutes() }
                 _state.update {
                     it.copy(
                         state = WarpTunnelState.Error("wireproxy ha sortit (codi $code)"),
@@ -371,32 +337,6 @@ object WarpTunnelManager {
                 }
             }
         }, "asltv-wireproxy-wait").start()
-    }
-
-    private fun startFeedRefresh() {
-        feedJob?.cancel()
-        feedJob = scope.launch {
-            refreshFeedOnce(force = false)
-            while (isActive) {
-                kotlinx.coroutines.delay(10 * 60_000L)
-                refreshFeedOnce(force = false)
-            }
-        }
-    }
-
-    private suspend fun refreshFeedOnce(force: Boolean) {
-        val feed = feedRepository ?: return
-        val status = feed.refresh(force)
-        if (_state.value.state != WarpTunnelState.Running) {
-            // El túnel no està actiu: actualitzem la cache, però no permetem
-            // que un motor que ja té el proxy instal·lat hi enviï res.
-            feed.clearControlRoutes()
-        }
-        _state.update { it.copy(feed = status) }
-        addLog(
-            "Feed: ${status.rules} regles" +
-                (status.message?.let { " · $it" } ?: "")
-        )
     }
 
     private fun buildConfig(

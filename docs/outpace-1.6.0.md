@@ -1,6 +1,6 @@
 # Outpace 1.6.0: motor intern amb proxy de control selectiu
 
-ASLTV 1.6.0 inclou **Outpace 1.4.0+fix634.3**, un build propi sobre el
+ASLTV 1.6.2 inclou **Outpace 1.4.0+fix634.3**, un build propi sobre el
 commit `6d0b8b982a6c7ecd9740d6f50d76f4797bb57c80` de `main`
 (30/11/2026).
 
@@ -17,11 +17,9 @@ La base ja porta les correccions **#605**, **#607**, **#608**, **#609** i
 
 ## Pedaç local: proxy de control
 
-ASLTV afegeix dues variables d'entorn:
-
-- `OUTPACE_CATALOG_PROXY`: SOCKS5 local de wireproxy.
-- `OUTPACE_CONTROL_ROUTES`: fitxer de dominis/IPs/CIDRs que poden usar
-  aquest proxy.
+ASLTV afegeix la variable d'entorn `OUTPACE_CATALOG_PROXY`: el SOCKS5 local
+de wireproxy. El pedaç envia **tot el control** d'Outpace per aquest proxy;
+no hi ha llista de destins ni fitxer de rutes.
 
 Els peers, els trackers, el DHT, les metadades BEP-9 i els segments de
 vídeo continuen directes.
@@ -46,16 +44,8 @@ vídeo continuen directes.
 +```
 
 `connect_host` (emprada per `engine_http` i `catalog_register`) i
-`http_fetch::open_control` (descriptor/playlist inicial i search) fan la
-mateixa comprovació. Si el proxy local no respon, cauen al camí directe.
-
-### Allowlist dinàmica de control
-
-`OUTPACE_CONTROL_ROUTES` apunta a `filesDir/warp/control-routes.txt`, que
-genera l'app a partir de la plantilla JSON i del feed de
-`hayahora.futbol`. Outpace en fa la comprovació de domini/IP/CIDR i només
-envia pel proxy els destins que hi apareixen. El fitxer es recarrega quan
-canvia el `mtime`.
+`http_fetch::open_control` (descriptor/playlist inicial i search) fan
+servir el proxy sempre. Si el proxy local no respon, cauen al camí directe.
 
 Passen per aquest proxy:
 

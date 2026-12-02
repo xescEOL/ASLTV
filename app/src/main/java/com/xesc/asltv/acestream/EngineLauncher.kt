@@ -66,9 +66,6 @@ internal object EngineLauncher {
         WarpTunnelManager.catalogProxyUrl()?.let {
             environment["OUTPACE_CATALOG_PROXY"] = it
         }
-        WarpTunnelManager.controlRoutesPath()?.let {
-            environment["OUTPACE_CONTROL_ROUTES"] = it
-        }
         return environment
     }
 

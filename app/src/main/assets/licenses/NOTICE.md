@@ -11,9 +11,9 @@ posterior** (`AGPL-3.0-or-later`). El text complet és al fitxer `LICENSE`.
   **#609** i **#611**.
 - Correccions afegides: **#626** (redescoberta amb un sol upstream),
   **#629** (failover del catàleg), **#634** (sonda abans de substituir
-  un peer), **#635** (estalvi d'allocacions) i els pedaços locals
-  `OUTPACE_CATALOG_PROXY` / `OUTPACE_CONTROL_ROUTES` (només el control
-  seleccionat passa pel túnel).
+  un peer), **#635** (estalvi d'allocacions) i el pedaç local
+  `OUTPACE_CATALOG_PROXY` (tot el control passa pel túnel, sense llista de
+  destins).
 - Versió mostrada per ASLTV: **1.4.0+fix634.3**
 - Llicència: **AGPL-3.0-or-later**
 - Codi font:

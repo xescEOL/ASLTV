@@ -13,10 +13,9 @@ import java.security.MessageDigest
  * correccions #626, #629, #634 i #635 d'Outpace: memòria de caiguda del
  * catàleg, redescoberta amb un sol upstream, sonda abans de substituir
  * peers i estalvi d'allocacions. A més, el pedaç local
- * `OUTPACE_CATALOG_PROXY` i `OUTPACE_CONTROL_ROUTES` envien només el
- * control seleccionat (catàleg, APIs, registre i descriptors) pel túnel
- * WARP selectiu; la resta de trànsit queda directe. Les sumes
- * SHA-256 es comproven després d'extreure'ls dels assets.
+ * `OUTPACE_CATALOG_PROXY` envia tot el control (catàleg, APIs, registre i
+ * descriptors) pel túnel WARP selectiu; la resta de trànsit queda directe.
+ * Les sumes SHA-256 es comproven després d'extreure'ls dels assets.
  */
 object EngineAssets {
 
