@@ -190,7 +190,7 @@ fun ChannelsScreen(navController: NavHostController, isTV: Boolean) {
             onSelect = { url -> 
                 viewModel.dismissMirrors()
                 val mirrorName = uiState.currentMirrors.find { it.url == url }?.name ?: uiState.focusedChannel?.name
-                viewModel.playChannel(url, mirrorName)
+                viewModel.playChannel(url, mirrorName, uiState.focusedChannel?.image)
             },
             onDismiss = viewModel::dismissMirrors
         )
