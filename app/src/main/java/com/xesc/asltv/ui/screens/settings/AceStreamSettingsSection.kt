@@ -25,6 +25,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.xesc.asltv.acestream.AceStreamEngineManager
 import com.xesc.asltv.acestream.EngineAssets
+import com.xesc.asltv.acestream.EngineControlPath
 import com.xesc.asltv.acestream.InternalEngineState
 import com.xesc.asltv.acestream.LicenseInfo
 import com.xesc.asltv.ui.components.PrimaryButton
@@ -56,6 +57,11 @@ fun AceStreamSettingsSection(context: Context) {
 
     val external = engineState.externalEngine
     val internal = engineState.internalState
+    val control = when {
+        external != null -> EngineControlPath.EXTERNAL
+        internal == InternalEngineState.RUNNING -> engineState.controlPath
+        else -> null
+    }
     val busy = internal in listOf(
         InternalEngineState.PREPARING,
         InternalEngineState.STARTING,
@@ -95,13 +101,26 @@ fun AceStreamSettingsSection(context: Context) {
                         fontSize = 11.sp,
                         color = TextMuted
                     )
+                    if (control != null) {
+                        Text(
+                            text = controlTitle(control),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = controlColor(control)
+                        )
+                        Text(
+                            text = controlDetail(control, engineState.controlDetail),
+                            fontSize = 10.sp,
+                            color = TextMuted
+                        )
+                    }
                 }
-                if (external != null) {
+                if (control != null) {
                     Text(
-                        text = "EXTERN",
+                        text = controlBadge(control),
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold,
-                        color = AccentGold,
+                        color = controlColor(control),
                         letterSpacing = 1.sp
                     )
                 }
@@ -281,6 +300,39 @@ private fun statusSubtitle(
             "S'iniciarà quan obris un canal AceStream."
     }
 }
+
+private fun controlBadge(path: EngineControlPath): String = when (path) {
+    EngineControlPath.WARP -> "WARP"
+    EngineControlPath.DIRECT -> "DIRECTE"
+    EngineControlPath.WARP_PENDING -> "PENDENT"
+    EngineControlPath.EXTERNAL -> "EXTERN"
+}
+
+private fun controlColor(path: EngineControlPath): Color = when (path) {
+    EngineControlPath.WARP -> LiveDot
+    EngineControlPath.DIRECT -> AccentGold
+    EngineControlPath.WARP_PENDING -> AccentGold
+    EngineControlPath.EXTERNAL -> TextMuted
+}
+
+private fun controlTitle(path: EngineControlPath): String = when (path) {
+    EngineControlPath.WARP -> "Control: túnel WARP selectiu"
+    EngineControlPath.DIRECT -> "Control: connexió directa"
+    EngineControlPath.WARP_PENDING -> "Control: WARP pendent"
+    EngineControlPath.EXTERNAL -> "Control: motor extern"
+}
+
+private fun controlDetail(path: EngineControlPath, detail: String?): String =
+    detail?.takeIf { it.isNotBlank() } ?: when (path) {
+        EngineControlPath.WARP ->
+            "El catàleg i les APIs surten per WARP; el vídeo i els peers van directes."
+        EngineControlPath.DIRECT ->
+            "El motor no té cap proxy WARP actiu; el catàleg sortirà directe."
+        EngineControlPath.WARP_PENDING ->
+            "WARP ja funciona; el motor es reiniciarà quan no hi hagi cap canal actiu."
+        EngineControlPath.EXTERNAL ->
+            "El túnel selectiu d'ASLTV no s'aplica a aquest motor."
+    }
 
 @Composable
 private fun AceStreamLicenseDialog(onDismiss: () -> Unit) {

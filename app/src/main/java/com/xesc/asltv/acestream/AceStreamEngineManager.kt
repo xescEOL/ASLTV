@@ -2,6 +2,7 @@ package com.xesc.asltv.acestream
 
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
@@ -28,6 +29,19 @@ enum class InternalEngineState {
     ERROR
 }
 
+/**
+ * Camí real que està fent servir el procés del motor intern.
+ *
+ * No es dedueix de l'estat de WARP: el motor fixa el proxy en el moment
+ * d'arrencar, i pot quedar-se directe encara que WARP ja estigui operatiu.
+ */
+enum class EngineControlPath {
+    DIRECT,
+    WARP,
+    WARP_PENDING,
+    EXTERNAL
+}
+
 data class AceStreamEngineState(
     val internalState: InternalEngineState = InternalEngineState.STOPPED,
     val internalPort: Int? = null,
@@ -35,7 +49,9 @@ data class AceStreamEngineState(
     val externalEngine: ExternalEngineInfo? = null,
     val externalChecked: Boolean = false,
     val externalChecking: Boolean = false,
-    val message: String? = null
+    val message: String? = null,
+    val controlPath: EngineControlPath? = null,
+    val controlDetail: String? = null
 )
 
 data class AceStreamPlayback(
@@ -57,11 +73,15 @@ object AceStreamEngineManager {
 
     private const val TAG = "AceStreamEngine"
     private const val START_TIMEOUT_MS = 90_000L
+    // Evita reiniciar el motor just després que l'usuari hagi demanat un
+    // canal però abans que ExoPlayer hagi obert el stream.
+    private const val PLAYBACK_REQUEST_GUARD_MS = 30_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prepareMutex = Mutex()
     private var externalCheckJob: Job? = null
     private val logs = ArrayDeque<String>()
+    @Volatile private var lastPlaybackRequestAt = 0L
 
     private val _state = MutableStateFlow(AceStreamEngineState())
     val state: StateFlow<AceStreamEngineState> = _state.asStateFlow()
@@ -76,9 +96,37 @@ object AceStreamEngineManager {
                 internalState = state,
                 internalPort = port,
                 internalVersion = EngineAssets.OUTPACE_VERSION,
-                message = message
+                message = message,
+                controlPath = if (state == InternalEngineState.RUNNING) {
+                    it.controlPath
+                } else {
+                    null
+                },
+                controlDetail = if (state == InternalEngineState.RUNNING) {
+                    it.controlDetail
+                } else {
+                    null
+                }
             )
         }
+    }
+
+    /**
+     * Actualitza el camí de control real del motor intern. El servei el crida
+     * després d'arrencar el procés i quan canvia el proxy de WARP.
+     */
+    fun updateControl(path: EngineControlPath?, detail: String? = null) {
+        _state.update { it.copy(controlPath = path, controlDetail = detail) }
+    }
+
+    /**
+     * Indica si fa poc que s'ha demanat obrir un canal. El servei ho fa
+     * servir per no reiniciar el motor mentre el reproductor encara s'està
+     * connectant.
+     */
+    internal fun hasRecentPlaybackRequest(): Boolean {
+        val last = lastPlaybackRequestAt
+        return last != 0L && SystemClock.elapsedRealtime() - last < PLAYBACK_REQUEST_GUARD_MS
     }
 
     fun addLog(line: String) {
@@ -215,6 +263,7 @@ object AceStreamEngineManager {
      * Primer mira si hi ha un motor extern; si no n'hi ha, arrenca l'intern.
      */
     suspend fun prepare(context: Context, contentId: String): Result<AceStreamPlayback> {
+        lastPlaybackRequestAt = SystemClock.elapsedRealtime()
         return prepareMutex.withLock {
             val current = _state.value
 

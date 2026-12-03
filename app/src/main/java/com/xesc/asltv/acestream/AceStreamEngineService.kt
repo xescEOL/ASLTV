@@ -14,6 +14,8 @@ import android.os.PowerManager
 import android.util.Log
 import com.xesc.asltv.MainActivity
 import com.xesc.asltv.R
+import com.xesc.asltv.warp.WarpTunnelManager
+import com.xesc.asltv.warp.WarpTunnelState
 import org.json.JSONObject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,8 +23,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -49,10 +54,15 @@ class AceStreamEngineService : Service() {
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var engineProcess: Process? = null
+    private val lifecycleMutex = Mutex()
+    @Volatile private var engineProcess: Process? = null
     private var idleJob: Job? = null
-    private var port: Int = 0
-    private var stopping = false
+    private var reconcileJob: Job? = null
+    @Volatile private var port: Int = 0
+    @Volatile private var stopping = false
+    @Volatile private var appliedProxy: String? = null
+    @Volatile private var proxyRestartPending = false
+    @Volatile private var reconcileRequested = false
     private var autoRestarted = false
     private var cpuWakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -60,6 +70,13 @@ class AceStreamEngineService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        // Cada canvi de WARP pot requerir reiniciar el motor, perquè el
+        // proxy es fixa a l'entorn del procés quan arrenca.
+        serviceScope.launch {
+            WarpTunnelManager.state.collect {
+                if (engineProcess?.isAlive == true) requestProxyReconcile()
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -67,16 +84,20 @@ class AceStreamEngineService : Service() {
             ACTION_STOP -> {
                 stopping = true
                 serviceScope.launch {
-                    stopEngineProcess()
-                    updateNotification("Motor aturat")
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
+                    lifecycleMutex.withLock {
+                        stopEngineProcess()
+                        updateNotification("Motor aturat")
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    }
                 }
             }
 
             else -> {
                 startForegroundWithNotification("Preparant motor AceStream...")
-                serviceScope.launch { startEngine() }
+                serviceScope.launch {
+                    lifecycleMutex.withLock { startEngine() }
+                }
             }
         }
         return START_NOT_STICKY
@@ -88,6 +109,10 @@ class AceStreamEngineService : Service() {
         stopping = true
         idleJob?.cancel()
         idleJob = null
+        reconcileJob?.cancel()
+        reconcileJob = null
+        appliedProxy = null
+        proxyRestartPending = false
         engineProcess?.let { process ->
             runCatching { process.destroy() }
             runCatching {
@@ -107,6 +132,7 @@ class AceStreamEngineService : Service() {
         if (engineProcess?.isAlive == true) return
 
         stopping = false
+        proxyRestartPending = false
         // Mentre el motor baixa dades P2P, la TV no ha de poder adormir la CPU
         // ni posar el Wi-Fi en mode d'estalvi: això provoca talls de diversos
         // segons que semblen problemes del canal.
@@ -136,6 +162,7 @@ class AceStreamEngineService : Service() {
             port = selectedPort
             val command = EngineLauncher.command(binary, abi)
             val environment = EngineLauncher.environment(selectedPort, dataDir, engineCacheDir)
+            appliedProxy = environment["OUTPACE_CATALOG_PROXY"]
             AceStreamEngineManager.addLog(
                 "Outpace ${EngineAssets.OUTPACE_VERSION} ${abi.name}: " +
                         "127.0.0.1:$selectedPort, bind=${environment["OUTPACE_BIND"]}"
@@ -147,11 +174,15 @@ class AceStreamEngineService : Service() {
                         "connexions=${environment["OUTPACE_MAX_PARALLEL_CONNECT"]}, " +
                         "port mapping=${environment["OUTPACE_ENABLE_PORT_MAPPING"]}"
             )
+            val warpStarting = WarpTunnelManager.state.value.state == WarpTunnelState.Starting
             AceStreamEngineManager.addLog(
-                if (environment.containsKey("OUTPACE_CATALOG_PROXY")) {
-                    "Control: túnel WARP selectiu (la resta de trànsit va directe)"
-                } else {
-                    "Control: connexió directa"
+                when {
+                    appliedProxy != null ->
+                        "Control: túnel WARP selectiu (la resta de trànsit va directe)"
+                    warpStarting ->
+                        "Control: directe (WARP encara s'està connectant)"
+                    else ->
+                        "Control: connexió directa"
                 }
             )
 
@@ -181,6 +212,11 @@ class AceStreamEngineService : Service() {
             }
 
             if (!waitUntilHealthy(selectedPort, START_TIMEOUT_MS)) {
+                if (stopping) {
+                    runCatching { process.destroy() }
+                    engineProcess = null
+                    return
+                }
                 if (process.isAlive) {
                     throw IllegalStateException(
                         "El motor no ha respost a temps. Revisa la connexió o el port."
@@ -195,6 +231,9 @@ class AceStreamEngineService : Service() {
                 return
             }
 
+            // El control s'ha de fixar abans de publicar RUNNING perquè la
+            // interfície no vegi mai un motor en marxa sense camí de control.
+            updateControlForAppliedProxy()
             AceStreamEngineManager.updateInternal(
                 InternalEngineState.RUNNING,
                 selectedPort,
@@ -203,8 +242,11 @@ class AceStreamEngineService : Service() {
             updateNotification("Motor en marxa a 127.0.0.1:$selectedPort")
             AceStreamEngineManager.addLog("Motor a punt al port $selectedPort")
             startIdleMonitor(selectedPort)
+            // Si WARP ha canviat mentre el motor arrencava, aplica-ho ara.
+            requestProxyReconcile()
         } catch (e: Exception) {
             Log.e(TAG, "No s'ha pogut iniciar el motor", e)
+            appliedProxy = null
             fail(e.message ?: "No s'ha pogut iniciar el motor AceStream")
         }
     }
@@ -243,7 +285,9 @@ class AceStreamEngineService : Service() {
         if (!autoRestarted) {
             autoRestarted = true
             updateNotification("Reiniciant motor...")
-            serviceScope.launch { startEngine() }
+            serviceScope.launch {
+                lifecycleMutex.withLock { startEngine() }
+            }
         } else {
             fail("El motor s'ha aturat (codi $code)")
         }
@@ -252,6 +296,7 @@ class AceStreamEngineService : Service() {
     private suspend fun waitUntilHealthy(port: Int, timeoutMs: Long): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
+            if (stopping) return false
             val process = engineProcess
             if (process == null || !process.isAlive) return false
 
@@ -297,13 +342,27 @@ class AceStreamEngineService : Service() {
                         // Sense cap canal no cal mantenir CPU i Wi-Fi desperts.
                         releaseRuntimeLocks()
                         if (emptySince == 0L) emptySince = System.currentTimeMillis()
+                        // WARP pot haver canviat mentre el motor era en marxa.
+                        // Aprofitem el moment de repòs per aplicar el proxy nou.
+                        if (WarpTunnelManager.catalogProxyUrl() != appliedProxy &&
+                            WarpTunnelManager.state.value.state != WarpTunnelState.Starting
+                        ) {
+                            requestProxyReconcile()
+                        }
                         if (System.currentTimeMillis() - emptySince >= IDLE_STOP_MS) {
                             AceStreamEngineManager.addLog("Motor aturat per inactivitat")
-                            stopping = true
-                            stopEngineProcess()
-                            updateNotification("Motor aturat")
-                            stopForeground(STOP_FOREGROUND_REMOVE)
-                            stopSelf()
+                            serviceScope.launch {
+                                lifecycleMutex.withLock {
+                                    // Si mentrestant s'ha reiniciat per WARP,
+                                    // aquest procés ja no és el vigent.
+                                    if (engineProcess !== process) return@withLock
+                                    stopping = true
+                                    stopEngineProcess()
+                                    updateNotification("Motor aturat")
+                                    stopForeground(STOP_FOREGROUND_REMOVE)
+                                    stopSelf()
+                                }
+                            }
                             break
                         }
                     } else {
@@ -357,9 +416,198 @@ class AceStreamEngineService : Service() {
         }
     }
 
+    private fun updateControlForAppliedProxy() {
+        val warpState = WarpTunnelManager.state.value.state
+        val path = if (appliedProxy != null) {
+            EngineControlPath.WARP
+        } else {
+            EngineControlPath.DIRECT
+        }
+        val detail = when {
+            appliedProxy != null ->
+                "El catàleg i les APIs surten pel túnel selectiu; el vídeo i els peers van directes."
+            warpState == WarpTunnelState.Starting ->
+                "WARP encara s'estava connectant quan es va iniciar el motor."
+            else ->
+                "El motor no té cap proxy WARP actiu; el catàleg sortirà directe."
+        }
+        AceStreamEngineManager.updateControl(path, detail)
+    }
+
+    @Synchronized
+    private fun requestProxyReconcile() {
+        if (reconcileJob?.isActive == true) {
+            // Pot haver arribat un estat nou de WARP mentre la comprovació
+            // anterior encara estava en curs. Torna-la a fer en acabar.
+            reconcileRequested = true
+            return
+        }
+        val job = serviceScope.launch {
+            do {
+                reconcileRequested = false
+                delay(250)
+                reconcileProxy()
+            } while (reconcileRequested)
+        }
+        reconcileJob = job
+        job.invokeOnCompletion { cause ->
+            val again = synchronized(this) {
+                if (reconcileJob === job) reconcileJob = null
+                val pending = cause == null && reconcileRequested
+                reconcileRequested = false
+                pending
+            }
+            if (again) requestProxyReconcile()
+        }
+    }
+
+    /**
+     * Compara el proxy que té el procés amb el WARP actual. Si són diferents
+     * i no hi ha cap canal actiu, reinicia el motor perquè agafi l'entorn nou.
+     * Si hi ha un canal, no el toca: queda pendent fins que quedi lliure.
+     */
+    private suspend fun reconcileProxy() {
+        if (engineProcess?.isAlive != true) return
+
+        val desired = WarpTunnelManager.catalogProxyUrl()
+        val warpStarting = WarpTunnelManager.state.value.state == WarpTunnelState.Starting
+        val needCheck = desired != appliedProxy && !warpStarting
+        val active = if (needCheck) activeStreamStatus() else null
+        val decision = EngineProxyReconciler.decide(
+            appliedProxy = appliedProxy,
+            desiredProxy = desired,
+            warpStarting = warpStarting,
+            activeStreams = active
+        )
+
+        when (decision.action) {
+            EngineProxyAction.NONE -> {
+                proxyRestartPending = false
+                applyControlDecision(decision)
+            }
+
+            EngineProxyAction.WAIT,
+            EngineProxyAction.MARK_PENDING -> {
+                val wasPending = proxyRestartPending
+                proxyRestartPending = true
+                applyControlDecision(decision)
+                if (!wasPending) {
+                    when {
+                        decision.controlPath == EngineControlPath.WARP_PENDING ->
+                            AceStreamEngineManager.addLog(
+                                "WARP pendent: el motor es reiniciarà quan no hi hagi cap canal actiu"
+                            )
+                        desired == null && appliedProxy != null ->
+                            AceStreamEngineManager.addLog(
+                                "WARP aturat: el motor tornarà a connexió directa quan quedi lliure"
+                            )
+                    }
+                }
+            }
+
+            EngineProxyAction.RESTART -> {
+                applyControlDecision(decision)
+                // Deixa marge per si l'usuari acaba d'obrir un canal.
+                delay(3_000)
+                if (engineProcess?.isAlive != true) return
+                if (WarpTunnelManager.catalogProxyUrl() != desired) {
+                    requestProxyReconcile()
+                    return
+                }
+                val stillActive = activeStreamStatus()
+                if (stillActive == null || stillActive) {
+                    val pending = EngineProxyReconciler.decide(
+                        appliedProxy = appliedProxy,
+                        desiredProxy = WarpTunnelManager.catalogProxyUrl(),
+                        warpStarting = WarpTunnelManager.state.value.state == WarpTunnelState.Starting,
+                        activeStreams = stillActive
+                    )
+                    proxyRestartPending = true
+                    applyControlDecision(pending)
+                    return
+                }
+                restartEngineForProxy(desired)
+            }
+        }
+    }
+
+    private fun applyControlDecision(decision: EngineProxyDecision) {
+        val path = decision.controlPath ?: return
+        AceStreamEngineManager.updateControl(path, decision.detail)
+    }
+
+    private suspend fun restartEngineForProxy(desired: String?) {
+        lifecycleMutex.withLock {
+            if (stopping) return
+            if (WarpTunnelManager.catalogProxyUrl() != desired) return
+
+            // Última comprovació abans de tocar el procés.
+            val active = activeStreamStatus()
+            if (active == null || active) {
+                proxyRestartPending = true
+                AceStreamEngineManager.updateControl(
+                    if (desired != null) {
+                        EngineControlPath.WARP_PENDING
+                    } else {
+                        EngineControlPath.DIRECT
+                    },
+                    "No s'ha reiniciat el motor perquè encara hi ha un canal actiu."
+                )
+                return
+            }
+
+            val target = if (desired != null) {
+                "aplicar el túnel WARP"
+            } else {
+                "tornar a connexió directa"
+            }
+            AceStreamEngineManager.addLog("Reiniciant el motor intern per $target...")
+            updateNotification("Reiniciant motor...")
+            AceStreamEngineManager.updateControl(
+                if (desired != null) {
+                    EngineControlPath.WARP_PENDING
+                } else {
+                    EngineControlPath.DIRECT
+                },
+                "Reiniciant el motor..."
+            )
+
+            stopEngineProcess()
+            if (stopping) return
+            startEngine()
+        }
+    }
+
+    /**
+     * `true` si hi ha un canal actiu, `false` si es pot reiniciar amb
+     * seguretat i `null` si no s'ha pogut comprovar. També protegeix el
+     * moment entre `prepare()` i l'obertura real del stream per ExoPlayer.
+     */
+    private fun activeStreamStatus(): Boolean? {
+        if (AceStreamEngineManager.hasRecentPlaybackRequest()) return true
+        return hasActiveStreams()
+    }
+
+    private fun hasActiveStreams(): Boolean? {
+        val currentPort = port
+        if (currentPort == 0) return null
+        val streams = EngineHttp.get(
+            host = "127.0.0.1",
+            port = currentPort,
+            path = "/streams",
+            connectTimeoutMs = 800,
+            readTimeoutMs = 1_500,
+            maxBytes = 64 * 1024
+        )
+        if (streams?.code != 200) return null
+        return streams.body.contains("\"id\"")
+    }
+
     private suspend fun stopEngineProcess() {
         idleJob?.cancel()
         idleJob = null
+        proxyRestartPending = false
+        appliedProxy = null
         val process = engineProcess
         engineProcess = null
         port = 0
@@ -377,6 +625,8 @@ class AceStreamEngineService : Service() {
     }
 
     private fun fail(message: String) {
+        appliedProxy = null
+        proxyRestartPending = false
         AceStreamEngineManager.updateInternal(
             InternalEngineState.ERROR,
             port.takeIf { it > 0 },

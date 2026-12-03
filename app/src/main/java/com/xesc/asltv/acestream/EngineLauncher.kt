@@ -27,7 +27,8 @@ internal object EngineLauncher {
     fun environment(
         port: Int,
         dataDir: File,
-        cacheDir: File
+        cacheDir: File,
+        catalogProxy: String? = WarpTunnelManager.catalogProxyUrl()
     ): Map<String, String> {
         val environment = linkedMapOf(
             "OUTPACE_BIND" to "127.0.0.1:$port",
@@ -63,7 +64,7 @@ internal object EngineLauncher {
             // La resta de valors queden als defaults d'Outpace (timeouts de
             // recuperació, caché, límits d'inbound, etc.).
         )
-        WarpTunnelManager.catalogProxyUrl()?.let {
+        catalogProxy?.let {
             environment["OUTPACE_CATALOG_PROXY"] = it
         }
         return environment

@@ -44,8 +44,19 @@ segments de vídeo no passen pel proxy.
 - Els botons **Activar túnel** / **Aturar túnel** controlen només la sessió
   actual. Pots aturar-lo ara i deixar l'arrencada automàtica activada, o
   engegar-lo manualment amb l'arrencada automàtica desactivada. Aturar el
-  túnel atura wireproxy; el motor deixa de tenir proxy i torna al camí
-  directe sense reiniciar-se.
+  túnel atura wireproxy; si el motor no té cap canal actiu, es reinicia per
+  treure el proxy antic. Si hi ha un canal, continua directe i es reinicia
+  quan quedi lliure.
+- Quan WARP passa a **Running** i el motor intern ja estava en marxa sense
+  el proxy actual, el servei consulta `/streams`. Si no hi ha cap canal
+  actiu, reinicia el motor perquè agafi `OUTPACE_CATALOG_PROXY` des del
+  primer moment. Si hi ha un canal, no el talla: queda en estat **WARP
+  pendent** i es reinicia quan el canal acaba. El mateix criteri s'aplica si
+  WARP es reinicia i canvia de port o de credencials.
+- **Configuració → Motor AceStream** mostra el camí de control real:
+  **túnel WARP selectiu**, **connexió directa**, **WARP pendent** o **motor
+  extern**. No es dedueix només de l'estat de WARP: el motor fixa el proxy
+  quan arrenca el procés.
 - Si la primera arrencada falla perquè el televisor encara no té xarxa,
   ASLTV ho reintenta mentre la pantalla de canals és visible. No ho fa si
   l'usuari ha aturat el túnel manualment.

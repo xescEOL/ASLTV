@@ -2,6 +2,7 @@ package com.xesc.asltv
 
 import com.xesc.asltv.acestream.EngineLauncher
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import java.io.File
 
@@ -26,5 +27,25 @@ class EngineLauncherTest {
         assertEquals("16", environment["OUTPACE_MAX_PARALLEL_CONNECT"])
         assertEquals("1", environment["OUTPACE_ENABLE_PORT_MAPPING"])
         assertEquals("256", environment["OUTPACE_DESCRIPTOR_FALLBACK_ENTRIES"])
+    }
+
+    @Test
+    fun catalogProxyIsInjectedOnlyWhenWarpIsAvailable() {
+        val proxy = "socks5://user:pass@127.0.0.1:12345"
+        val withProxy = EngineLauncher.environment(
+            port = 6878,
+            dataDir = File("data"),
+            cacheDir = File("cache"),
+            catalogProxy = proxy
+        )
+        assertEquals(proxy, withProxy["OUTPACE_CATALOG_PROXY"])
+
+        val direct = EngineLauncher.environment(
+            port = 6878,
+            dataDir = File("data"),
+            cacheDir = File("cache"),
+            catalogProxy = null
+        )
+        assertNull(direct["OUTPACE_CATALOG_PROXY"])
     }
 }
