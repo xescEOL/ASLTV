@@ -371,7 +371,7 @@ class AceStreamEngineService : Service() {
                         val now = System.currentTimeMillis()
                         if (now - lastStatsAt >= 30_000) {
                             lastStatsAt = now
-                            logStreamStats(streams.body)
+                            logStreamStats(port, streams.body)
                         }
                     }
                 }
@@ -383,37 +383,89 @@ class AceStreamEngineService : Service() {
      * Deixa una línia compacta a Configuració > Motor AceStream cada 30 s.
      * Si el canal es talla, `stalled`, `idle_ms` i els comptadors de
      * recuperació diuen si el problema és del motor o del reproductor.
+     *
+     * `/streams` només retorna network/id/clients/metadata. Les dades de
+     * reproducció són a `/streams/{network}/{id}/status`; per això cal
+     * consultar el status de cada canal abans de registrar-lo.
      */
-    private fun logStreamStats(body: String) {
+    private fun logStreamStats(port: Int, body: String) {
         runCatching {
             val list = JSONObject(body).optJSONArray("streams") ?: return@runCatching
             for (i in 0 until list.length()) {
                 val stream = list.optJSONObject(i) ?: continue
-                val id = stream.optString("id").takeLast(12).ifEmpty { "?" }
-                val phase = stream.optString("phase", "?")
-                val stalled = stream.optBoolean("stalled", false)
-                val idle = stream.opt("idle_ms")
-                val peers = stream.optInt("peers", 0)
-                val bitrate = stream.optLong("bitrate", 0L) / 1000
-                val recovery = stream.optJSONObject("recovery")
-                val counters = recovery?.let {
-                    "reconnects=${it.optInt("upstream_reconnects")} " +
-                            "stale=${it.optInt("stale_teardowns")} " +
-                            "gaps=${it.optInt("skipped_evicted_gaps")} " +
-                            "bad=${it.optInt("signature_rejects")}"
-                } ?: "-"
-                val lag = stream.optJSONObject("lag")
-                val lagInfo = lag?.let {
-                    "lag=${it.opt("head_pieces")}p/${it.opt("head_ms")}ms"
-                } ?: "lag=-"
-                AceStreamEngineManager.addLog(
-                    "Canal $id: phase=$phase stalled=$stalled idle=${idle}ms " +
-                            "peers=$peers bitrate=${bitrate} kbps $lagInfo $counters"
+                val network = stream.optString("network", "ace")
+                val fullId = stream.optString("id")
+                if (fullId.isBlank()) continue
+                val shortId = fullId.takeLast(12)
+
+                val status = EngineHttp.get(
+                    host = "127.0.0.1",
+                    port = port,
+                    path = "/streams/$network/$fullId/status",
+                    connectTimeoutMs = 800,
+                    readTimeoutMs = 1_500,
+                    maxBytes = 64 * 1024
                 )
+                val statusJson = if (status?.code == 200) {
+                    runCatching { JSONObject(status.body) }.getOrNull()
+                } else {
+                    null
+                }
+
+                if (statusJson != null) {
+                    logStreamStatus(shortId, statusJson)
+                } else {
+                    val clients = stream.optInt("clients", 0)
+                    val code = status?.code?.let { " (HTTP $it)" }.orEmpty()
+                    AceStreamEngineManager.addLog(
+                        "Canal $shortId: estat no disponible$code; clients=$clients"
+                    )
+                }
             }
         }.onFailure {
             Log.w(TAG, "No s'han pogut llegir les estadístiques del motor", it)
         }
+    }
+
+    private fun logStreamStatus(shortId: String, status: JSONObject) {
+        val phase = status.optString("phase", "?")
+        val stalled = status.optBoolean("stalled", false)
+        val idleValue = status.opt("idle_ms")
+        val idle = if (idleValue == null || idleValue == JSONObject.NULL) {
+            "-"
+        } else {
+            "${idleValue}ms"
+        }
+        val peers = status.optInt("peers", 0)
+        val clients = status.optInt("clients", 0)
+        val bitrate = status.optLong("bitrate", 0L) / 1000
+        val recovery = status.optJSONObject("recovery")
+        val counters = recovery?.let {
+            "reconnects=${it.optInt("upstream_reconnects")} " +
+                    "stale=${it.optInt("stale_teardowns")} " +
+                    "gaps=${it.optInt("skipped_evicted_gaps")} " +
+                    "bad=${it.optInt("signature_rejects")}"
+        } ?: "-"
+        val lag = status.optJSONObject("lag")
+        val lagInfo = lag?.let {
+            val piecesValue = it.opt("head_pieces")
+            val pieces = if (piecesValue == null || piecesValue == JSONObject.NULL) {
+                "-"
+            } else {
+                piecesValue.toString()
+            }
+            val headMsValue = it.opt("head_ms")
+            val headMs = if (headMsValue == null || headMsValue == JSONObject.NULL) {
+                "-"
+            } else {
+                "${headMsValue}ms"
+            }
+            "lag=${pieces}p/${headMs}"
+        } ?: "lag=-"
+        AceStreamEngineManager.addLog(
+            "Canal $shortId: phase=$phase stalled=$stalled idle=$idle " +
+                    "peers=$peers clients=$clients bitrate=${bitrate} kbps $lagInfo $counters"
+        )
     }
 
     private fun updateControlForAppliedProxy() {
