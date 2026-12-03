@@ -943,9 +943,9 @@ private fun formatBitrate(bps: Long): String {
         } else {
             String.format(Locale.US, "%.1f", mbps)
         }
-        "${value}mbps"
+        "$value Mbps"
     } else {
-        "${(bps / 1000).coerceAtLeast(1)}kbps"
+        "${(bps / 1000).coerceAtLeast(1)} kbps"
     }
 }
 
