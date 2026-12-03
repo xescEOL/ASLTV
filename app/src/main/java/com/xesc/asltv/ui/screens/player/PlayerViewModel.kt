@@ -85,7 +85,10 @@ data class PlaylistChannel(
 data class PlaybackStats(
     val width: Int? = null,
     val height: Int? = null,
-    val bitrateBps: Long? = null,
+    /** Bitrate nominal del descriptor o del format del reproductor. */
+    val nominalBitrateBps: Long? = null,
+    /** Velocitat real de descàrrega mesurada pel motor Outpace. */
+    val actualBitrateBps: Long? = null,
     val peers: Int? = null
 )
 
@@ -173,6 +176,7 @@ class PlayerViewModel @Inject constructor(
     @Volatile private var videoWidth: Int? = null
     @Volatile private var videoHeight: Int? = null
     @Volatile private var formatBitrateBps: Long? = null
+    @Volatile private var engineNominalBitrateBps: Long? = null
     @Volatile private var sourceBitrateBps: Long? = null
     @Volatile private var peerCount: Int? = null
     private var statsPollJob: Job? = null
@@ -674,7 +678,8 @@ class PlayerViewModel @Inject constructor(
         _playbackStats.value = PlaybackStats(
             width = videoWidth,
             height = videoHeight,
-            bitrateBps = sourceBitrateBps ?: formatBitrateBps,
+            nominalBitrateBps = engineNominalBitrateBps ?: formatBitrateBps,
+            actualBitrateBps = sourceBitrateBps,
             peers = peerCount
         )
     }
@@ -686,6 +691,7 @@ class PlayerViewModel @Inject constructor(
         videoWidth = null
         videoHeight = null
         formatBitrateBps = null
+        engineNominalBitrateBps = null
         sourceBitrateBps = null
         peerCount = null
         _playbackStats.value = PlaybackStats()
@@ -727,6 +733,10 @@ class PlayerViewModel @Inject constructor(
                 val body = response.body?.string() ?: return@use
                 val json = JSONObject(body)
                 if (generation != statsGeneration) return@use
+                val metadata = json.optJSONObject("metadata")
+                engineNominalBitrateBps = metadata
+                    ?.optLong("bitrate", 0L)
+                    ?.takeIf { it > 0 }
                 sourceBitrateBps = json.optLong("bitrate", 0L).takeIf { it > 0 }
                 peerCount = if (json.has("peers")) json.optInt("peers") else null
                 publishPlaybackStats()

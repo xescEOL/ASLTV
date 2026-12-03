@@ -603,7 +603,7 @@ fun PlayerScreen(
                             ) {
                                 Text(
                                     text = currentStatsText,
-                                    color = Color.White.copy(alpha = 0.68f),
+                                    color = Color.White,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Medium,
                                     maxLines = 1,
@@ -617,7 +617,7 @@ fun PlayerScreen(
                                     ),
                                     modifier = Modifier
                                         .align(Alignment.BottomEnd)
-                                        .padding(end = 32.dp, bottom = 24.dp)
+                                        .padding(end = 32.dp, bottom = 19.dp)
                                 )
                             }
 
@@ -904,34 +904,48 @@ fun PlayerIconButton(
 
 /**
  * Una sola línia amb les dades disponibles. Les que falten s'ometen.
- * Exemple: `1920x1080 · 6.8 Mbps · 3 peers`.
+ *
+ * Qualitat: resolució + bitrate nominal.
+ * Descàrrega: peers + bitrate real mesurat pel motor.
+ * Exemple: `720x1080 4mbps · 5 peers 4.7mbps`.
  */
 private fun formatPlaybackStats(stats: PlaybackStats): String? {
-    val parts = mutableListOf<String>()
+    val quality = mutableListOf<String>()
+    val download = mutableListOf<String>()
 
     val width = stats.width
     val height = stats.height
     if (width != null && height != null && width > 0 && height > 0) {
-        parts.add("${width}x${height}")
+        quality.add("${width}x${height}")
     }
-
-    stats.bitrateBps?.takeIf { it > 0 }?.let { bps ->
-        parts.add(formatBitrate(bps))
+    stats.nominalBitrateBps?.takeIf { it > 0 }?.let { bps ->
+        quality.add(formatBitrate(bps))
     }
-
     stats.peers?.takeIf { it >= 0 }?.let { peers ->
-        parts.add(if (peers == 1) "1 peer" else "$peers peers")
+        download.add(if (peers == 1) "1 peer" else "$peers peers")
+    }
+    stats.actualBitrateBps?.takeIf { it > 0 }?.let { bps ->
+        download.add(formatBitrate(bps))
     }
 
-    return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+    val groups = buildList {
+        if (quality.isNotEmpty()) add(quality.joinToString(" "))
+        if (download.isNotEmpty()) add(download.joinToString(" "))
+    }
+    return groups.takeIf { it.isNotEmpty() }?.joinToString(" · ")
 }
 
 private fun formatBitrate(bps: Long): String {
     val mbps = bps / 1_000_000.0
     return if (mbps >= 1.0) {
-        String.format(Locale.US, "%.1f Mbps", mbps)
+        val value = if (mbps % 1.0 == 0.0) {
+            String.format(Locale.US, "%.0f", mbps)
+        } else {
+            String.format(Locale.US, "%.1f", mbps)
+        }
+        "${value}mbps"
     } else {
-        "${(bps / 1000).coerceAtLeast(1)} kbps"
+        "${(bps / 1000).coerceAtLeast(1)}kbps"
     }
 }
 
