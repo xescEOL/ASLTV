@@ -74,7 +74,7 @@ class DelayPlanTest {
         assertEquals(-40, DelayLimits.clamp(-99))
         assertEquals(180, DelayLimits.clamp(999))
         assertEquals(0, DelayLimits.clamp(0))
-        assertEquals(25, planDelayChange(0, -99).videoPauseSeconds)
+        assertEquals(40, planDelayChange(0, -99).videoPauseSeconds)
         assertEquals(180, planDelayChange(0, 999).audioPauseSeconds)
     }
 }
