@@ -80,6 +80,7 @@ import com.xesc.asltv.ui.themes.TextSecondary
 import com.xesc.asltv.utils.ChannelKey
 import com.xesc.asltv.utils.DelayLimits
 import kotlinx.coroutines.delay
+import java.util.Locale
 
 /**
  * Pantalla principal del reproductor de vídeo i àudio.
@@ -114,6 +115,8 @@ fun PlayerScreen(
     val isAuxLoading by viewModel.isAuxLoading.collectAsState()
     val auxError by viewModel.auxError.collectAsState()
     val savedAudioPrompt by viewModel.savedAudioPrompt.collectAsState()
+    val playbackStats by viewModel.playbackStats.collectAsState()
+    val statsText = remember(playbackStats) { formatPlaybackStats(playbackStats) }
 
     // Estat de la UI local
     var showAudioTracks by remember { mutableStateOf(false) }
@@ -586,6 +589,38 @@ fun PlayerScreen(
                                 }
                             }
 
+                            // Dades discretes de reproducció a la cantonada inferior dreta.
+                            // S'amaguen quan hi ha el selector de retard/àudio o altres avisos.
+                            val currentStatsText = statsText
+                            if (currentStatsText != null &&
+                                !isAudioOnly &&
+                                !showAudioTracks &&
+                                !showDelaySelector &&
+                                delayCountdown == null &&
+                                !isAdjustingDelay &&
+                                !isAuxLoading &&
+                                auxError == null
+                            ) {
+                                Text(
+                                    text = currentStatsText,
+                                    color = Color.White.copy(alpha = 0.68f),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    textAlign = TextAlign.End,
+                                    style = TextStyle(
+                                        shadow = Shadow(
+                                            color = Color.Black,
+                                            offset = Offset(1.5f, 1.5f),
+                                            blurRadius = 4f
+                                        )
+                                    ),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(end = 32.dp, bottom = 24.dp)
+                                )
+                            }
+
                             // Selector d'àudio i retard (Part inferior)
                             if (showAudioTracks || showDelaySelector) {
                                 Box(
@@ -864,6 +899,39 @@ fun PlayerIconButton(
                 modifier = Modifier.size(24.dp)
             )
         }
+    }
+}
+
+/**
+ * Una sola línia amb les dades disponibles. Les que falten s'ometen.
+ * Exemple: `1920x1080 · 6.8 Mbps · 3 peers`.
+ */
+private fun formatPlaybackStats(stats: PlaybackStats): String? {
+    val parts = mutableListOf<String>()
+
+    val width = stats.width
+    val height = stats.height
+    if (width != null && height != null && width > 0 && height > 0) {
+        parts.add("${width}x${height}")
+    }
+
+    stats.bitrateBps?.takeIf { it > 0 }?.let { bps ->
+        parts.add(formatBitrate(bps))
+    }
+
+    stats.peers?.takeIf { it >= 0 }?.let { peers ->
+        parts.add(if (peers == 1) "1 peer" else "$peers peers")
+    }
+
+    return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+}
+
+private fun formatBitrate(bps: Long): String {
+    val mbps = bps / 1_000_000.0
+    return if (mbps >= 1.0) {
+        String.format(Locale.US, "%.1f Mbps", mbps)
+    } else {
+        "${(bps / 1000).coerceAtLeast(1)} kbps"
     }
 }
 

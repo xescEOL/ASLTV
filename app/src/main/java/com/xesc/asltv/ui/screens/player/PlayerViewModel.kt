@@ -13,6 +13,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -43,6 +44,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Cookie
@@ -50,6 +52,7 @@ import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONObject
 import java.security.cert.X509Certificate
 import javax.inject.Inject
 import javax.net.ssl.SSLContext
@@ -73,6 +76,17 @@ data class PlaylistChannel(
     val name: String,
     val url: String,
     val logo: String? = null
+)
+
+/**
+ * Dades reals de reproducció per al petit indicador de la cantonada.
+ * Un valor null significa que no hi ha informació i no s'ha de mostrar.
+ */
+data class PlaybackStats(
+    val width: Int? = null,
+    val height: Int? = null,
+    val bitrateBps: Long? = null,
+    val peers: Int? = null
 )
 
 @HiltViewModel
@@ -153,6 +167,17 @@ class PlayerViewModel @Inject constructor(
     private val _savedAudioPrompt = MutableStateFlow<ChannelAudioProfile?>(null)
     val savedAudioPrompt: StateFlow<ChannelAudioProfile?> = _savedAudioPrompt.asStateFlow()
 
+    private val _playbackStats = MutableStateFlow(PlaybackStats())
+    val playbackStats: StateFlow<PlaybackStats> = _playbackStats.asStateFlow()
+
+    @Volatile private var videoWidth: Int? = null
+    @Volatile private var videoHeight: Int? = null
+    @Volatile private var formatBitrateBps: Long? = null
+    @Volatile private var sourceBitrateBps: Long? = null
+    @Volatile private var peerCount: Int? = null
+    private var statsPollJob: Job? = null
+    @Volatile private var statsGeneration = 0
+
     private var exoPlayer: ExoPlayer? = null
     private var auxPlayer: ExoPlayer? = null
     private var lastUrl: String? = null
@@ -197,6 +222,7 @@ class PlayerViewModel @Inject constructor(
     private lateinit var aceStreamDataSourceFactory: androidx.media3.datasource.DataSource.Factory
     private lateinit var extractorsFactory: DefaultExtractorsFactory
     private lateinit var okHttpClient: OkHttpClient
+    private lateinit var statsHttpClient: OkHttpClient
 
     init {
         setupNetworkStack(application)
@@ -247,6 +273,11 @@ class PlayerViewModel @Inject constructor(
             }
             .build()
 
+        this.statsHttpClient = okHttpClient.newBuilder()
+            .connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+
         val httpDataSourceFactory = OkHttpDataSource.Factory(okHttpClient).setUserAgent("Mozilla/5.0")
         this.dataSourceFactory = androidx.media3.datasource.DefaultDataSource.Factory(application, httpDataSourceFactory)
 
@@ -295,8 +326,17 @@ class PlayerViewModel @Inject constructor(
                 addListener(object : Player.Listener {
                     override fun onTracksChanged(tracks: Tracks) {
                         updateAudioTracks(tracks)
+                        updateVideoStats(tracks)
                         _isAudioOnly.value = tracks.groups.any { it.type == C.TRACK_TYPE_AUDIO } &&
                                 !tracks.groups.any { it.type == C.TRACK_TYPE_VIDEO }
+                    }
+
+                    override fun onVideoSizeChanged(videoSize: VideoSize) {
+                        if (videoSize.width > 0 && videoSize.height > 0) {
+                            videoWidth = videoSize.width
+                            videoHeight = videoSize.height
+                            publishPlaybackStats()
+                        }
                     }
 
                     override fun onPlaybackStateChanged(state: Int) {
@@ -471,6 +511,7 @@ class PlayerViewModel @Inject constructor(
         }
         audioSelectionGeneration++
         resetDelayState()
+        resetPlaybackStats()
         lastUrl = url
         lastPosition = -1L
         stallCount = 0
@@ -535,6 +576,7 @@ class PlayerViewModel @Inject constructor(
             player.prepare()
             player.play()
         }
+        startStatsPolling(url)
     }
 
     private fun updateAudioTracks(tracks: Tracks? = exoPlayer?.currentTracks) {
@@ -601,6 +643,93 @@ class PlayerViewModel @Inject constructor(
                 if (generation == audioTracksGeneration) {
                     _audioTracks.value = audioTracksList
                 }
+            }
+        }
+    }
+
+    private fun updateVideoStats(tracks: Tracks) {
+        val group = tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO }
+        if (group == null || group.length == 0) {
+            videoWidth = null
+            videoHeight = null
+            formatBitrateBps = null
+            publishPlaybackStats()
+            return
+        }
+
+        val selectedFormat = (0 until group.length)
+            .firstOrNull { group.isTrackSelected(it) }
+            ?.let { group.getTrackFormat(it) }
+            ?: group.getTrackFormat(0)
+
+        if (selectedFormat.width > 0 && selectedFormat.height > 0) {
+            videoWidth = selectedFormat.width
+            videoHeight = selectedFormat.height
+        }
+        formatBitrateBps = selectedFormat.bitrate.takeIf { it > 0 }?.toLong()
+        publishPlaybackStats()
+    }
+
+    private fun publishPlaybackStats() {
+        _playbackStats.value = PlaybackStats(
+            width = videoWidth,
+            height = videoHeight,
+            bitrateBps = sourceBitrateBps ?: formatBitrateBps,
+            peers = peerCount
+        )
+    }
+
+    private fun resetPlaybackStats() {
+        statsGeneration++
+        statsPollJob?.cancel()
+        statsPollJob = null
+        videoWidth = null
+        videoHeight = null
+        formatBitrateBps = null
+        sourceBitrateBps = null
+        peerCount = null
+        _playbackStats.value = PlaybackStats()
+    }
+
+    /**
+     * Consulta el status del motor Outpace cada 15 s. Només s'activa per a
+     * URLs /streams/ace/..., que són les que exposen peers i bitrate.
+     */
+    private fun startStatsPolling(url: String) {
+        val statusUrl = outpaceStatusUrl(url) ?: return
+        val generation = statsGeneration
+        statsPollJob = viewModelScope.launch(Dispatchers.IO) {
+            while (isActive) {
+                fetchOutpaceStats(statusUrl, generation)
+                delay(15_000)
+            }
+        }
+    }
+
+    private fun outpaceStatusUrl(url: String): String? {
+        val uri = runCatching { android.net.Uri.parse(url) }.getOrNull() ?: return null
+        val segments = uri.pathSegments
+        val streamsIndex = segments.indexOf("streams")
+        if (streamsIndex < 0 || streamsIndex + 2 >= segments.size) return null
+        if (segments[streamsIndex + 1] != "ace") return null
+
+        val host = uri.host ?: return null
+        val hostPart = if (host.contains(":")) "[$host]" else host
+        val portPart = if (uri.port != -1) ":${uri.port}" else ""
+        val id = segments[streamsIndex + 2]
+        return "${uri.scheme ?: "http"}://$hostPart$portPart/streams/ace/$id/status"
+    }
+
+    private fun fetchOutpaceStats(statusUrl: String, generation: Int) {
+        runCatching {
+            statsHttpClient.newCall(Request.Builder().url(statusUrl).build()).execute().use { response ->
+                if (!response.isSuccessful) return@use
+                val body = response.body?.string() ?: return@use
+                val json = JSONObject(body)
+                if (generation != statsGeneration) return@use
+                sourceBitrateBps = json.optLong("bitrate", 0L).takeIf { it > 0 }
+                peerCount = if (json.has("peers")) json.optInt("peers") else null
+                publishPlaybackStats()
             }
         }
     }
@@ -1740,6 +1869,7 @@ class PlayerViewModel @Inject constructor(
     fun releasePlayer() {
         cancelPendingAuxStart()
         resetDelayState()
+        resetPlaybackStats()
         watchdogJob?.cancel()
         retryJob?.cancel()
         retryJob = null
