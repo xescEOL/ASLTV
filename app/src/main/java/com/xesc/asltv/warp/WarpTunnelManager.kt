@@ -8,11 +8,14 @@ import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -44,6 +47,12 @@ object WarpTunnelManager {
     private const val TAG = "WarpTunnel"
     private const val MAX_LOG_LINES = 500
     private const val START_TIMEOUT_MS = 35_000L
+    private const val SUPERVISOR_INTERVAL_MS = 20_000L
+    private const val START_STUCK_MS = 90_000L
+    private const val HEALTH_FAILURES_BEFORE_RESTART = 2
+    private const val RETRY_BASE_MS = 5_000L
+    private const val RETRY_MAX_MS = 60_000L
+    private const val PROBE_TIMEOUT_MS = 6_000
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
@@ -61,6 +70,11 @@ object WarpTunnelManager {
     @Volatile private var sessionStartRequested = false
     @Volatile private var startInFlight = false
     @Volatile private var lastEnsureAttemptMs = 0L
+    private var supervisorJob: Job? = null
+    @Volatile private var startAttemptAtMs = 0L
+    @Volatile private var consecutiveHealthFailures = 0
+    @Volatile private var retryAttempt = 0
+    @Volatile private var nextRetryAtMs = 0L
 
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
@@ -81,6 +95,7 @@ object WarpTunnelManager {
      */
     fun startIfEnabled() {
         val repo = repository ?: return
+        ensureSupervisor()
         if (autoStartAttempted) return
         autoStartAttempted = true
         autoStartAtLaunch = repo.autoStart()
@@ -95,29 +110,18 @@ object WarpTunnelManager {
      * Android encara no té xarxa i la primera connexió fa time-out.
      */
     fun ensureStarted() {
-        val context = appContext ?: return
         if (manualStop) return
         if (!autoStartAtLaunch && !sessionStartRequested) return
-        if (startInFlight) return
-
-        when (_state.value.state) {
-            WarpTunnelState.Starting, WarpTunnelState.Running -> return
-            WarpTunnelState.ExternalVpn -> {
-                if (hasExternalVpn(context)) return
-            }
-            else -> Unit
-        }
-
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastEnsureAttemptMs < 8_000L) return
-        start()
+        ensureSupervisor()
     }
 
     fun start() {
+        ensureSupervisor()
         if (startInFlight) return
         startInFlight = true
         manualStop = false
         sessionStartRequested = true
+        consecutiveHealthFailures = 0
         lastEnsureAttemptMs = SystemClock.elapsedRealtime()
         scope.launch {
             mutex.withLock {
@@ -133,6 +137,10 @@ object WarpTunnelManager {
     fun stop() {
         manualStop = true
         sessionStartRequested = false
+        consecutiveHealthFailures = 0
+        retryAttempt = 0
+        nextRetryAtMs = 0L
+        startAttemptAtMs = 0L
         scope.launch {
             mutex.withLock { stopInternal(WarpTunnelState.Disabled) }
         }
@@ -173,12 +181,13 @@ object WarpTunnelManager {
                 }
                 val (user, pass) = repo.credentials()
                 val port = _state.value.proxyPort ?: return@withLock
-                val result = WarpSocks5.probe(
-                    proxyPort = port,
-                    user = user,
-                    password = pass
-                )
+                val result = probeTunnel(port, user, pass)
                 addLog("Comprovació: ${result.message} (${result.latencyMs} ms)")
+                if (result.ok) {
+                    consecutiveHealthFailures = 0
+                    retryAttempt = 0
+                    nextRetryAtMs = 0L
+                }
                 _state.update {
                     it.copy(
                         externalVpn = false,
@@ -250,6 +259,150 @@ object WarpTunnelManager {
         }
     }
 
+    @Synchronized
+    private fun ensureSupervisor() {
+        if (supervisorJob?.isActive == true) return
+        supervisorJob = scope.launch {
+            while (isActive) {
+                delay(SUPERVISOR_INTERVAL_MS)
+                runCatching { superviseOnce() }
+                    .onFailure { addLog("Supervisor WARP: ${it.message}") }
+            }
+        }
+    }
+
+    private suspend fun superviseOnce() {
+        val context = appContext ?: return
+        if (manualStop) return
+
+        if (hasExternalVpn(context)) {
+            if (_state.value.state != WarpTunnelState.ExternalVpn) {
+                mutex.withLock {
+                    if (hasExternalVpn(context)) {
+                        addLog("VPN externa detectada; aturant el túnel intern.")
+                        stopInternal(WarpTunnelState.ExternalVpn)
+                    }
+                }
+            }
+            return
+        }
+
+        if (_state.value.state == WarpTunnelState.ExternalVpn) {
+            retryAttempt = 0
+            nextRetryAtMs = 0L
+            _state.update { it.copy(state = WarpTunnelState.Disabled, externalVpn = false) }
+        }
+
+        if (!autoStartAtLaunch && !sessionStartRequested) return
+
+        val now = SystemClock.elapsedRealtime()
+        when (_state.value.state) {
+            WarpTunnelState.Running -> checkHealth()
+
+            WarpTunnelState.Starting -> {
+                val startedAt = startAttemptAtMs
+                if (startInFlight && startedAt > 0L && now - startedAt >= START_STUCK_MS) {
+                    addLog("WARP encallat en Starting; forçant reinici...")
+                    stopProcess()
+                    startAttemptAtMs = 0L
+                    _state.update {
+                        it.copy(
+                            state = WarpTunnelState.Error("WARP encallat en l'arrencada"),
+                            message = "WARP encallat en l'arrencada",
+                            proxyPort = null,
+                            latencyMs = null
+                        )
+                    }
+                }
+            }
+
+            is WarpTunnelState.Error, WarpTunnelState.Disabled -> {
+                if (startInFlight) return
+                if (now < nextRetryAtMs) return
+                addLog("Reintentant WARP (intent ${retryAttempt + 1})...")
+                start()
+            }
+
+            else -> Unit
+        }
+    }
+
+    private suspend fun checkHealth() {
+        val repo = repository ?: return
+        val port = _state.value.proxyPort
+        if (port == null) {
+            restartFromSupervisor("el túnel no té port de proxy")
+            return
+        }
+        val (user, pass) = repo.credentials()
+        val result = probeTunnel(port, user, pass)
+
+        if (result.ok) {
+            consecutiveHealthFailures = 0
+            retryAttempt = 0
+            nextRetryAtMs = 0L
+            _state.update {
+                it.copy(
+                    latencyMs = result.latencyMs,
+                    message = null,
+                    externalVpn = false
+                )
+            }
+            return
+        }
+
+        consecutiveHealthFailures += 1
+        addLog(
+            "Comprovació WARP fallida " +
+                    "(${consecutiveHealthFailures}/${HEALTH_FAILURES_BEFORE_RESTART}): ${result.message}"
+        )
+        if (consecutiveHealthFailures >= HEALTH_FAILURES_BEFORE_RESTART) {
+            restartFromSupervisor("el túnel no respon")
+        } else {
+            _state.update { it.copy(message = "Comprovació fallida; reintent...") }
+        }
+    }
+
+    private suspend fun restartFromSupervisor(reason: String) {
+        if (manualStop) return
+        addLog("Reiniciant WARP: $reason")
+        mutex.withLock {
+            if (manualStop) return@withLock
+            stopInternal(WarpTunnelState.Starting)
+            startInternal()
+        }
+    }
+
+    private fun retryDelayMs(attempt: Int): Long {
+        val exponent = (attempt - 1).coerceIn(0, 5)
+        return (RETRY_BASE_MS shl exponent).coerceAtMost(RETRY_MAX_MS)
+    }
+
+    private suspend fun probeTunnel(
+        proxyPort: Int,
+        user: String,
+        password: String
+    ): WarpSocks5.Result {
+        val cloudflare = WarpSocks5.probe(
+            targetHost = "cloudflare.com",
+            targetPort = 443,
+            proxyPort = proxyPort,
+            user = user,
+            password = password,
+            timeoutMs = PROBE_TIMEOUT_MS
+        )
+        if (cloudflare.ok) return cloudflare
+
+        return WarpSocks5.probe(
+            targetHost = "api.acestream.me",
+            targetPort = 80,
+            proxyPort = proxyPort,
+            user = user,
+            password = password,
+            timeoutMs = PROBE_TIMEOUT_MS
+        )
+    }
+
     private suspend fun startInternal() {
         val context = appContext ?: return
         val repo = repository ?: return
@@ -263,6 +416,7 @@ object WarpTunnelManager {
         }
 
         stopping = false
+        startAttemptAtMs = SystemClock.elapsedRealtime()
         _state.update { it.copy(state = WarpTunnelState.Starting, message = "Preparant WARP...") }
         try {
             addLog("Registrant o recuperant el compte WARP...")
@@ -290,17 +444,20 @@ object WarpTunnelManager {
             var lastError = "El túnel no ha respost"
             val deadline = System.currentTimeMillis() + START_TIMEOUT_MS
             while (System.currentTimeMillis() < deadline) {
+                if (stopping) {
+                    addLog("Arrencada de WARP aturada")
+                    return
+                }
                 if (!started.isAlive) {
                     throw IllegalStateException("wireproxy s'ha aturat: $lastError")
                 }
-                val probe = WarpSocks5.probe(
-                    proxyPort = port,
-                    user = user,
-                    password = pass,
-                    timeoutMs = 5_000
-                )
+                val probe = probeTunnel(port, user, pass)
                 if (probe.ok) {
                     proxyUrl = "socks5://$user:$pass@$PROXY_HOST:$port"
+                    startAttemptAtMs = 0L
+                    consecutiveHealthFailures = 0
+                    retryAttempt = 0
+                    nextRetryAtMs = 0L
                     _state.update {
                         it.copy(
                             state = WarpTunnelState.Running,
@@ -320,6 +477,11 @@ object WarpTunnelManager {
         } catch (e: Exception) {
             addLog("Error del túnel: ${e.message}")
             stopProcess()
+            startAttemptAtMs = 0L
+            if (!manualStop) {
+                retryAttempt += 1
+                nextRetryAtMs = SystemClock.elapsedRealtime() + retryDelayMs(retryAttempt)
+            }
             _state.update {
                 it.copy(
                     state = WarpTunnelState.Error(e.message ?: "No s'ha pogut iniciar WARP"),
@@ -334,6 +496,7 @@ object WarpTunnelManager {
     private suspend fun stopInternal(next: WarpTunnelState) {
         stopping = true
         stopProcess()
+        startAttemptAtMs = 0L
         proxyUrl = null
         _state.update {
             it.copy(

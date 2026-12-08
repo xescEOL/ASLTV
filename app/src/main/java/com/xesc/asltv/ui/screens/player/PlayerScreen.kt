@@ -71,6 +71,9 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
 import com.xesc.asltv.MainActivity
+import com.xesc.asltv.acestream.AceStreamContent
+import com.xesc.asltv.acestream.AceStreamEngineManager
+import com.xesc.asltv.acestream.EngineControlPath
 import com.xesc.asltv.data.model.ChannelAudioProfile
 import com.xesc.asltv.ui.components.PrimaryButton
 import com.xesc.asltv.ui.components.SecondaryButton
@@ -79,6 +82,8 @@ import com.xesc.asltv.ui.themes.DialogBg
 import com.xesc.asltv.ui.themes.TextSecondary
 import com.xesc.asltv.utils.ChannelKey
 import com.xesc.asltv.utils.DelayLimits
+import com.xesc.asltv.warp.WarpTunnelManager
+import com.xesc.asltv.warp.WarpTunnelState
 import kotlinx.coroutines.delay
 import java.util.Locale
 
@@ -116,7 +121,8 @@ fun PlayerScreen(
     val auxError by viewModel.auxError.collectAsState()
     val savedAudioPrompt by viewModel.savedAudioPrompt.collectAsState()
     val playbackStats by viewModel.playbackStats.collectAsState()
-    val statsText = remember(playbackStats) { formatPlaybackStats(playbackStats) }
+    val engineState by AceStreamEngineManager.state.collectAsState()
+    val warpState by WarpTunnelManager.state.collectAsState()
 
     // Estat de la UI local
     var showAudioTracks by remember { mutableStateOf(false) }
@@ -175,6 +181,32 @@ fun PlayerScreen(
         ChannelKey.from(profileChannelName, currentChannelUrl)
     }
 
+    val isAceStreamContent = remember(currentChannelUrl, url) {
+        AceStreamContent.isAceStream(currentChannelUrl) ||
+                url.contains("/streams/ace/", ignoreCase = true) ||
+                url.contains("/ace/getstream", ignoreCase = true)
+    }
+    val transportLabel = remember(
+        isAceStreamContent,
+        engineState.controlPath,
+        warpState.state,
+        warpState.externalVpn
+    ) {
+        when {
+            warpState.state == WarpTunnelState.ExternalVpn || warpState.externalVpn ->
+                "VPN Extern"
+            isAceStreamContent &&
+                    engineState.externalEngine == null &&
+                    warpState.state == WarpTunnelState.Running &&
+                    engineState.controlPath == EngineControlPath.WARP ->
+                "WARP Activat"
+            else -> null
+        }
+    }
+    val statsText = remember(playbackStats, transportLabel) {
+        formatPlaybackStats(playbackStats, transportLabel)
+    }
+
     LaunchedEffect(channelKey) {
         viewModel.onChannelContextChanged(
             channelKey = channelKey,
@@ -185,14 +217,22 @@ fun PlayerScreen(
 
     // --- EFECTES I GESTIÓ D'EVENTS ---
     // Handler per al botó enrere físic (comandament TV)
-    BackHandler(showPlaylist || showAudioTracks || showDelaySelector) {
-        if (showPlaylist) {
-            showPlaylist = false
-            controlsVisible = true
-        } else if (showAudioTracks || showDelaySelector) {
-            showAudioTracks = false
-            viewModel.setShowDelaySelector(false)
-            controlsVisible = true
+    BackHandler(enabled = true) {
+        when {
+            showPlaylist -> {
+                showPlaylist = false
+                controlsVisible = true
+            }
+            showDelaySelector -> {
+                showAudioTracks = false
+                viewModel.setShowDelaySelector(false)
+                controlsVisible = true
+            }
+            showAudioTracks -> {
+                showAudioTracks = false
+                controlsVisible = true
+            }
+            else -> onBack()
         }
     }
 
@@ -907,9 +947,9 @@ fun PlayerIconButton(
  *
  * Qualitat: resolució + bitrate nominal.
  * Descàrrega: peers + bitrate real mesurat pel motor.
- * Exemple: `720x1080 4mbps · 5 peers 4.7mbps`.
+ * Exemple: `WARP Activat · 720x1080 4 Mbps · 5 peers 4.7 Mbps`.
  */
-private fun formatPlaybackStats(stats: PlaybackStats): String? {
+private fun formatPlaybackStats(stats: PlaybackStats, transportLabel: String?): String? {
     val quality = mutableListOf<String>()
     val download = mutableListOf<String>()
 
@@ -929,6 +969,7 @@ private fun formatPlaybackStats(stats: PlaybackStats): String? {
     }
 
     val groups = buildList {
+        transportLabel?.let { add(it) }
         if (quality.isNotEmpty()) add(quality.joinToString(" "))
         if (download.isNotEmpty()) add(download.joinToString(" "))
     }
