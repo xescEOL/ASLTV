@@ -38,6 +38,7 @@
 
     <queries>
         <package android:name="org.acestream.node.web" />
+        <package android:name="org.acestream.node" />
         <package android:name="org.free.aceserve" />
         <package android:name="org.acestream.media" />
     </queries>

@@ -4,7 +4,9 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,6 +22,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import androidx.navigation.compose.rememberNavController
+import com.xesc.asltv.acestream.ExternalEnginePackages
+import com.xesc.asltv.acestream.InstalledExternalEngine
 import com.xesc.asltv.data.repository.ChannelRepository
 import com.xesc.asltv.ui.navigation.NavGraph
 import com.xesc.asltv.ui.components.*
@@ -28,8 +32,10 @@ import com.xesc.asltv.utils.DeviceDetector
 import com.xesc.asltv.warp.WarpTunnelManager
 import dagger.hilt.android.AndroidEntryPoint
 import com.xesc.asltv.ui.navigation.Screen
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.*
 import javax.inject.Inject
@@ -71,6 +77,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val isTV = DeviceDetector.isAndroidTV(this)
+        val appContext = applicationContext
 
         // Només en obrir l'app: si el túnel està activat i no hi ha cap VPN
         // externa, s'inicia el wireproxy selectiu. No es comprova per canal.
@@ -85,6 +92,67 @@ class MainActivity : ComponentActivity() {
                     var showInfoDialog by remember { mutableStateOf(false) }
                     var infoMessage by remember { mutableStateOf("") }
                     val pendingUpdate = remember { mutableStateOf<AppUpdate?>(null) }
+
+                    var externalEngines by remember {
+                        mutableStateOf<List<InstalledExternalEngine>>(emptyList())
+                    }
+                    var showExternalEngineDialog by remember { mutableStateOf(false) }
+                    var uninstallQueue by remember { mutableStateOf<List<String>>(emptyList()) }
+                    var activeUninstall by remember { mutableStateOf<String?>(null) }
+
+                    val uninstallLauncher = rememberLauncherForActivityResult(
+                        ActivityResultContracts.StartActivityForResult()
+                    ) {
+                        val target = activeUninstall
+                        activeUninstall = null
+                        val stillInstalled = target != null &&
+                                ExternalEnginePackages.isInstalled(appContext, target)
+
+                        if (stillInstalled) {
+                            // L'usuari ha cancel·lat la desinstal·lació: no insistim
+                            // dins d'aquesta sessió.
+                            uninstallQueue = emptyList()
+                            showExternalEngineDialog = false
+                        } else {
+                            val remaining = uninstallQueue.drop(1)
+                            uninstallQueue = remaining
+                            if (remaining.isEmpty()) {
+                                val left = ExternalEnginePackages.detect(appContext)
+                                externalEngines = left
+                                showExternalEngineDialog = left.isNotEmpty()
+                            }
+                        }
+                    }
+
+                    // Comprovació silenciosa a cada arrencada de l'activitat.
+                    LaunchedEffect(Unit) {
+                        val detected = withContext(Dispatchers.IO) {
+                            ExternalEnginePackages.detect(appContext)
+                        }
+                        if (detected.isNotEmpty()) {
+                            externalEngines = detected
+                            showExternalEngineDialog = true
+                        }
+                    }
+
+                    // Desinstal·la els motors detectats un rere l'altre, amb la
+                    // confirmació del sistema per a cada paquet.
+                    LaunchedEffect(uninstallQueue, activeUninstall) {
+                        if (activeUninstall == null && uninstallQueue.isNotEmpty()) {
+                            val next = uninstallQueue.first()
+                            activeUninstall = next
+                            try {
+                                uninstallLauncher.launch(
+                                    Intent(Intent.ACTION_DELETE, Uri.parse("package:$next"))
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            } catch (_: Exception) {
+                                activeUninstall = null
+                                uninstallQueue = emptyList()
+                                showExternalEngineDialog = false
+                            }
+                        }
+                    }
 
                     // Gestió d'Intents externs (p. ex. obrir un enllaç de video)
                     LaunchedEffect(Unit) {
@@ -165,6 +233,20 @@ class MainActivity : ComponentActivity() {
                                     pendingUpdate.value?.let { 
                                         saveUpdateToPrefs(it)
                                     }
+                                }
+                            )
+                        }
+
+                        // Avís d'inici per desinstal·lar motors externs.
+                        if (showExternalEngineDialog && !showInfoDialog &&
+                            externalEngines.isNotEmpty()
+                        ) {
+                            ExternalEngineDialog(
+                                engines = externalEngines,
+                                onLater = { showExternalEngineDialog = false },
+                                onUninstall = {
+                                    showExternalEngineDialog = false
+                                    uninstallQueue = externalEngines.map { it.packageName }
                                 }
                             )
                         }
