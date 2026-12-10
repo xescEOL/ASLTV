@@ -20,6 +20,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.util.ArrayDeque
 import java.util.concurrent.TimeUnit
 
@@ -46,13 +49,14 @@ object WarpTunnelManager {
 
     private const val TAG = "WarpTunnel"
     private const val MAX_LOG_LINES = 500
-    private const val START_TIMEOUT_MS = 35_000L
+    private const val START_TIMEOUT_MS = 45_000L
     private const val SUPERVISOR_INTERVAL_MS = 20_000L
     private const val START_STUCK_MS = 90_000L
     private const val HEALTH_FAILURES_BEFORE_RESTART = 2
     private const val RETRY_BASE_MS = 5_000L
     private const val RETRY_MAX_MS = 60_000L
-    private const val PROBE_TIMEOUT_MS = 6_000
+    private const val PROBE_TIMEOUT_MS = 4_000
+    private const val PROBE_FALLBACK_TIMEOUT_MS = 3_000
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
@@ -399,7 +403,7 @@ object WarpTunnelManager {
             proxyPort = proxyPort,
             user = user,
             password = password,
-            timeoutMs = PROBE_TIMEOUT_MS
+            timeoutMs = PROBE_FALLBACK_TIMEOUT_MS
         )
     }
 
@@ -426,31 +430,58 @@ object WarpTunnelManager {
             repo.setProxyPort(port)
             val warpDir = File(context.filesDir, "warp").apply { mkdirs() }
             val configFile = File(warpDir, "wireproxy.conf")
-            configFile.writeText(buildConfig(config, user, pass, port))
 
             val abi = WarpAssets.selectAbi()
                 ?: throw IllegalStateException("Aquesta CPU no té cap wireproxy compatible")
             val binary = WarpAssets.ensureBinary(context, abi)
-            addLog("Iniciant wireproxy ${WarpAssets.WIREPROXY_VERSION} (${abi.name})...")
             val command = command(binary, abi, configFile)
-            val started = ProcessBuilder(command)
-                .redirectErrorStream(true)
-                .directory(warpDir)
-                .start()
-            process = started
-            pumpLogs(started)
-            watchExit(started)
+            val candidates = WarpEndpointSelector.candidates(
+                lastGood = repo.lastGoodEndpoint(),
+                configured = WarpEndpoint(config.endpointHost, config.endpointPort)
+            )
+            addLog("Iniciant wireproxy ${WarpAssets.WIREPROXY_VERSION} (${abi.name})...")
 
             var lastError = "El túnel no ha respost"
             val deadline = System.currentTimeMillis() + START_TIMEOUT_MS
-            while (System.currentTimeMillis() < deadline) {
+            for ((index, endpoint) in candidates.withIndex()) {
                 if (stopping) {
                     addLog("Arrencada de WARP aturada")
                     return
                 }
-                if (!started.isAlive) {
-                    throw IllegalStateException("wireproxy s'ha aturat: $lastError")
+                if (System.currentTimeMillis() >= deadline) break
+
+                if (index > 0) {
+                    addLog("Provant endpoint alternatiu ${endpoint.host}:${endpoint.port}...")
+                } else {
+                    addLog("Endpoint WARP: ${endpoint.host}:${endpoint.port}")
                 }
+
+                configFile.writeText(buildConfig(config, user, pass, port, endpoint))
+                val started = ProcessBuilder(command)
+                    .redirectErrorStream(true)
+                    .directory(warpDir)
+                    .start()
+                process = started
+                pumpLogs(started)
+                watchExit(started)
+
+                if (stopping) {
+                    stopProcess()
+                    addLog("Arrencada de WARP aturada")
+                    return
+                }
+
+                if (!waitForProxySocket(port, 3_000)) {
+                    lastError = if (started.isAlive) {
+                        "el proxy local no ha escoltat"
+                    } else {
+                        "wireproxy s'ha aturat"
+                    }
+                    addLog("Endpoint ${endpoint.host}:${endpoint.port} descartat: $lastError")
+                    stopProcess()
+                    continue
+                }
+
                 val probe = probeTunnel(port, user, pass)
                 if (probe.ok) {
                     proxyUrl = "socks5://$user:$pass@$PROXY_HOST:$port"
@@ -467,12 +498,20 @@ object WarpTunnelManager {
                             proxyPort = port
                         )
                     }
-                    addLog("Túnel operatiu (${probe.latencyMs} ms)")
+                    repo.setLastGoodEndpoint(endpoint)
+                    addLog(
+                        "Túnel operatiu (${probe.latencyMs} ms) endpoint " +
+                                "${endpoint.host}:${endpoint.port}"
+                    )
                     return
                 }
+
                 lastError = probe.message
-                Thread.sleep(700)
+                addLog("Endpoint ${endpoint.host}:${endpoint.port} descartat: $lastError")
+                stopProcess()
             }
+
+            repo.clearLastGoodEndpoint()
             throw IllegalStateException("Temps d'espera esgotat: $lastError")
         } catch (e: Exception) {
             addLog("Error del túnel: ${e.message}")
@@ -532,6 +571,25 @@ object WarpTunnelManager {
         }, "asltv-wireproxy-log").start()
     }
 
+    private fun waitForProxySocket(port: Int, timeoutMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        val address = InetSocketAddress(InetAddress.getByName(PROXY_HOST), port)
+        while (System.currentTimeMillis() < deadline) {
+            if (stopping) return false
+            val current = process
+            if (current == null || !current.isAlive) return false
+            try {
+                Socket().use { socket ->
+                    socket.connect(address, 300)
+                    return true
+                }
+            } catch (_: Exception) {
+                Thread.sleep(100)
+            }
+        }
+        return false
+    }
+
     private fun watchExit(process: Process) {
         Thread({
             val code = runCatching { process.waitFor() }.getOrDefault(-1)
@@ -552,7 +610,8 @@ object WarpTunnelManager {
         config: WarpConfig,
         user: String,
         password: String,
-        port: Int
+        port: Int,
+        endpoint: WarpEndpoint
     ): String {
         val address = buildString {
             append(config.clientIpv4.trim().substringBefore('/'))
@@ -563,10 +622,10 @@ object WarpTunnelManager {
                 append("/128")
             }
         }
-        val endpoint = if (config.endpointHost.contains(':')) {
-            "[${config.endpointHost}]:${config.endpointPort}"
+        val endpointText = if (endpoint.host.contains(':')) {
+            "[${endpoint.host}]:${endpoint.port}"
         } else {
-            "${config.endpointHost}:${config.endpointPort}"
+            "${endpoint.host}:${endpoint.port}"
         }
         return buildString {
             appendLine("[Interface]")
@@ -577,7 +636,7 @@ object WarpTunnelManager {
             appendLine()
             appendLine("[Peer]")
             appendLine("PublicKey = ${config.peerPublicKey}")
-            appendLine("Endpoint = $endpoint")
+            appendLine("Endpoint = $endpointText")
             appendLine("AllowedIPs = 0.0.0.0/0, ::/0")
             appendLine("PersistentKeepalive = 25")
             appendLine()

@@ -58,6 +58,24 @@ class WarpRepository(context: Context) {
         prefs.edit().putInt(KEY_PROXY_PORT, port).apply()
     }
 
+    fun lastGoodEndpoint(): WarpEndpoint? {
+        val raw = prefs.getString(KEY_LAST_ENDPOINT, null) ?: return null
+        val parts = raw.split('|', limit = 2)
+        val host = parts.getOrNull(0)?.takeIf { it.isNotBlank() } ?: return null
+        val port = parts.getOrNull(1)?.toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+        return WarpEndpoint(host, port)
+    }
+
+    fun setLastGoodEndpoint(endpoint: WarpEndpoint) {
+        prefs.edit()
+            .putString(KEY_LAST_ENDPOINT, "${endpoint.host}|${endpoint.port}")
+            .apply()
+    }
+
+    fun clearLastGoodEndpoint() {
+        prefs.edit().remove(KEY_LAST_ENDPOINT).apply()
+    }
+
     fun credentials(): Pair<String, String> {
         val user = prefs.getString(KEY_AUTH_USER, null)
         val pass = prefs.getString(KEY_AUTH_PASS, null)
@@ -184,6 +202,7 @@ class WarpRepository(context: Context) {
         private const val KEY_AUTO_START = "warp_auto_start"
         private const val KEY_ENABLED_LEGACY = "warp_enabled"
         private const val KEY_PROXY_PORT = "warp_proxy_port"
+        private const val KEY_LAST_ENDPOINT = "warp_last_good_endpoint"
         private const val KEY_AUTH_USER = "warp_auth_user"
         private const val KEY_AUTH_PASS = "warp_auth_pass"
         private const val API_BASE = "https://api.cloudflareclient.com"
