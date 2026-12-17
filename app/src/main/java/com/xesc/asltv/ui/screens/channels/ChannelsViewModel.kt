@@ -37,12 +37,14 @@ import javax.inject.Inject
  * @property url L'URL de reproducció del canal.
  * @property name El nom del canal.
  * @property logo L'URL del logotip del canal.
+ * @property signalNumber Número de senyal triat (1..N) si el canal té diversos mirrors.
  * @property timestamp Marca de temps per garantir que cada esdeveniment sigui únic i processat pel Flow.
  */
 data class ChannelNavigation(
     val url: String,
     val name: String?,
     val logo: String? = null,
+    val signalNumber: Int? = null,
     val timestamp: Long = System.nanoTime()
 )
 
@@ -342,9 +344,21 @@ class ChannelsViewModel @Inject constructor(
      * @param name Nom del canal.
      * @param logo URL del logotip.
      */
-    fun playChannel(url: String, name: String? = null, logo: String? = null) {
+    fun playChannel(
+        url: String,
+        name: String? = null,
+        logo: String? = null,
+        signalNumber: Int? = null
+    ) {
         viewModelScope.launch {
-            _navigationEvents.emit(ChannelNavigation(url, name, logo))
+            _navigationEvents.emit(
+                ChannelNavigation(
+                    url = url,
+                    name = name,
+                    logo = logo,
+                    signalNumber = signalNumber
+                )
+            )
         }
     }
 

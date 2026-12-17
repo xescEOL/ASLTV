@@ -73,7 +73,6 @@ import androidx.media3.ui.PlayerView
 import com.xesc.asltv.MainActivity
 import com.xesc.asltv.acestream.AceStreamContent
 import com.xesc.asltv.acestream.AceStreamEngineManager
-import com.xesc.asltv.acestream.EngineControlPath
 import com.xesc.asltv.data.model.ChannelAudioProfile
 import com.xesc.asltv.ui.components.PrimaryButton
 import com.xesc.asltv.ui.components.SecondaryButton
@@ -104,6 +103,7 @@ fun PlayerScreen(
     initialName: String? = null,
     initialLogo: String? = null,
     initialSource: String? = null,
+    initialSignalNumber: Int? = null,
     onBack: () -> Unit
 ) {
     // --- ESTAT I VIEWMODEL ---
@@ -117,6 +117,7 @@ fun PlayerScreen(
     val showDelaySelector by viewModel.showDelaySelector.collectAsState()
     val delayCountdown by viewModel.delayCountdown.collectAsState()
     val audioDelay by viewModel.audioDelay.collectAsState()
+    val activeRadioName by viewModel.activeRadioName.collectAsState()
     val isAuxLoading by viewModel.isAuxLoading.collectAsState()
     val auxError by viewModel.auxError.collectAsState()
     val savedAudioPrompt by viewModel.savedAudioPrompt.collectAsState()
@@ -151,6 +152,16 @@ fun PlayerScreen(
                 initialName
             }
         } ?: player?.currentMediaItem?.localConfiguration?.uri?.lastPathSegment ?: "ASLTV"
+    }
+
+    // Afegeix el número de senyal quan el canal té diversos mirrors.
+    val currentChannelTitle = remember(currentChannel, currentChannelName, initialSignalNumber) {
+        val signal = initialSignalNumber?.takeIf { it > 0 }
+        if (currentChannel == null && signal != null) {
+            "$currentChannelName #$signal"
+        } else {
+            currentChannelName
+        }
     }
 
     // Decodifica i obté el logotip del canal
@@ -188,7 +199,7 @@ fun PlayerScreen(
     }
     val transportLabel = remember(
         isAceStreamContent,
-        engineState.controlPath,
+        engineState.externalEngine,
         warpState.state,
         warpState.externalVpn
     ) {
@@ -197,14 +208,16 @@ fun PlayerScreen(
                 "VPN Extern"
             isAceStreamContent &&
                     engineState.externalEngine == null &&
-                    warpState.state == WarpTunnelState.Running &&
-                    engineState.controlPath == EngineControlPath.WARP ->
+                    warpState.state == WarpTunnelState.Running ->
                 "WARP Activat"
             else -> null
         }
     }
-    val statsText = remember(playbackStats, transportLabel) {
-        formatPlaybackStats(playbackStats, transportLabel)
+    val audioLabel = remember(activeRadioName, audioDelay) {
+        activeRadioName?.trim()?.takeIf { it.isNotEmpty() }?.let { "$it $audioDelay" }
+    }
+    val statsText = remember(playbackStats, transportLabel, audioLabel) {
+        formatPlaybackStats(playbackStats, transportLabel, audioLabel)
     }
 
     LaunchedEffect(channelKey) {
@@ -351,7 +364,7 @@ fun PlayerScreen(
                             }
 
                             Text(
-                                text = "Reproduint $currentChannelName",
+                                text = "Reproduint $currentChannelTitle",
                                 color = Color.White,
                                 fontSize = 22.sp,
                                 fontWeight = FontWeight.Bold,
@@ -568,7 +581,7 @@ fun PlayerScreen(
                                     }
 
                                     Text(
-                                        text = currentChannelName,
+                                        text = currentChannelTitle,
                                         color = Color.White,
                                         fontSize = 20.sp,
                                         fontWeight = FontWeight.Bold,
@@ -946,10 +959,15 @@ fun PlayerIconButton(
  * Una sola línia amb les dades disponibles. Les que falten s'ometen.
  *
  * Qualitat: resolució + bitrate nominal.
+ * Àudio: nom de la ràdio o YouTube + retard, només si hi ha àudio auxiliar actiu.
  * Descàrrega: peers + bitrate real mesurat pel motor.
- * Exemple: `WARP Activat · 720x1080 4 Mbps · 5 peers 4.7 Mbps`.
+ * Exemple: `WARP Activat · 720x1080 4 Mbps · Rac1 -8 · 5 peers 4.7 Mbps`.
  */
-private fun formatPlaybackStats(stats: PlaybackStats, transportLabel: String?): String? {
+internal fun formatPlaybackStats(
+    stats: PlaybackStats,
+    transportLabel: String?,
+    audioLabel: String? = null
+): String? {
     val quality = mutableListOf<String>()
     val download = mutableListOf<String>()
 
@@ -971,6 +989,7 @@ private fun formatPlaybackStats(stats: PlaybackStats, transportLabel: String?): 
     val groups = buildList {
         transportLabel?.let { add(it) }
         if (quality.isNotEmpty()) add(quality.joinToString(" "))
+        audioLabel?.let { add(it) }
         if (download.isNotEmpty()) add(download.joinToString(" "))
     }
     return groups.takeIf { it.isNotEmpty() }?.joinToString(" · ")

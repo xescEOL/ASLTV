@@ -113,7 +113,7 @@ import java.util.*
 @Composable
 fun MirrorDialog(
     mirrorGroup: MirrorGroup,
-    onSelect: (String) -> Unit,
+    onSelect: (Int, String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val channelName = FlagHelper.nameWithoutFlag(mirrorGroup.name)
@@ -157,7 +157,7 @@ fun MirrorDialog(
                             .clip(RoundedCornerShape(10.dp))
                             .background(SurfaceCard)
                             .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
-                            .clickable { onSelect(normalized) }
+                            .clickable { onSelect(index + 1, normalized) }
                             .padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp)

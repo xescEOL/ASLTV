@@ -146,6 +146,10 @@ class PlayerViewModel @Inject constructor(
     private val _audioDelay = MutableStateFlow(0)
     val audioDelay: StateFlow<Int> = _audioDelay.asStateFlow()
 
+    /** Nom de la ràdio o directe de YouTube que sona en aquest moment. */
+    private val _activeRadioName = MutableStateFlow<String?>(null)
+    val activeRadioName: StateFlow<String?> = _activeRadioName.asStateFlow()
+
     private val _delayCountdown = MutableStateFlow<Int?>(null)
     val delayCountdown: StateFlow<Int?> = _delayCountdown.asStateFlow()
 
@@ -1030,6 +1034,7 @@ class PlayerViewModel @Inject constructor(
         currentAuxMime = null
         currentAuxIsLive = false
         currentAuxSourceName = null
+        _activeRadioName.value = null
         currentAuxUrl = null
         auxPlayer?.setPlaybackSpeed(1.0f)
         auxPlayer?.volume = 1f
@@ -1523,6 +1528,7 @@ class PlayerViewModel @Inject constructor(
         currentAuxIsLive = false
         currentAuxUrl = stationUrl
         currentAuxSourceName = stationName
+        _activeRadioName.value = stationName
 
         val delay = DelayLimits.clamp(delaySeconds)
         regularAudioDelay = delay
@@ -1566,6 +1572,7 @@ class PlayerViewModel @Inject constructor(
         currentAuxMime = null
         currentAuxIsLive = true
         currentAuxSourceName = sourceName
+        _activeRadioName.value = sourceName
         _isAuxActive.value = true
         _showDelaySelector.value = showDelaySelector
         _isAuxLoading.value = true
@@ -1684,6 +1691,7 @@ class PlayerViewModel @Inject constructor(
         currentAuxMime = null
         currentAuxIsLive = false
         currentAuxSourceName = null
+        _activeRadioName.value = null
         currentAuxUrl = null
         auxPlayer?.setPlaybackSpeed(1.0f)
         auxPlayer?.volume = 1f

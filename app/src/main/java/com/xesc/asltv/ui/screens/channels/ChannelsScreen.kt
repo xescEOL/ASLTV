@@ -101,12 +101,20 @@ fun ChannelsScreen(navController: NavHostController, isTV: Boolean) {
             val url = navEvent.url
             val name = navEvent.name
             val logo = navEvent.logo
+            val signalNumber = navEvent.signalNumber
             val cleanUrl = url.trim()
             val contentId = AceStreamContent.extractId(cleanUrl)
 
             if (contentId == null) {
                 // Reproducció IPTV mitjançant el reproductor intern de l'app
-                navController.navigate(Screen.Player.createRoute(url, name, logo)) {
+                navController.navigate(
+                    Screen.Player.createRoute(
+                        url = url,
+                        name = name,
+                        logo = logo,
+                        signal = signalNumber
+                    )
+                ) {
                     popUpTo(Screen.Channels.route) {
                         saveState = true
                     }
@@ -127,7 +135,8 @@ fun ChannelsScreen(navController: NavHostController, isTV: Boolean) {
                                 url = playback.url,
                                 name = name,
                                 logo = logo,
-                                source = "acestream://$contentId"
+                                source = "acestream://$contentId",
+                                signal = signalNumber
                             )
                         ) {
                             popUpTo(Screen.Channels.route) {
@@ -200,10 +209,16 @@ fun ChannelsScreen(navController: NavHostController, isTV: Boolean) {
     if (uiState.showMirrorDialog) {
         MirrorDialog(
             mirrorGroup = com.xesc.asltv.data.model.MirrorGroup(uiState.currentMirrors),
-            onSelect = { url -> 
+            onSelect = { signalNumber, url ->
                 viewModel.dismissMirrors()
-                val mirrorName = uiState.currentMirrors.find { it.url == url }?.name ?: uiState.focusedChannel?.name
-                viewModel.playChannel(url, mirrorName, uiState.focusedChannel?.image)
+                val mirrorName = uiState.currentMirrors.getOrNull(signalNumber - 1)?.name
+                    ?: uiState.focusedChannel?.name
+                viewModel.playChannel(
+                    url = url,
+                    name = mirrorName,
+                    logo = uiState.focusedChannel?.image,
+                    signalNumber = signalNumber
+                )
             },
             onDismiss = viewModel::dismissMirrors
         )
@@ -641,7 +656,7 @@ private fun ChannelEpgSidebar(
     epgInfo: EpgInfo?
 ) {
     val scrollState = rememberLazyListState()
-    
+
     // Reinicia el scroll quan canvia el canal enfocat
     LaunchedEffect(focusedChannel?.name) {
         scrollState.scrollToItem(0)
