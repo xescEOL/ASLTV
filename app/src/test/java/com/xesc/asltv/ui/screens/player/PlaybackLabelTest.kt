@@ -22,11 +22,11 @@ class PlaybackLabelTest {
         val label = formatPlaybackStats(
             stats = exampleStats,
             transportLabel = "WARP Activat",
-            audioLabel = "Rac1 -8"
+            audioLabel = "Rac1 -8s"
         )
 
         assertEquals(
-            "WARP Activat · 1920x1080 10 Mbps · Rac1 -8 · 2 peers 15 Mbps",
+            "WARP Activat · 1920x1080 10 Mbps · Rac1 -8s · 2 peers 15 Mbps",
             label
         )
     }

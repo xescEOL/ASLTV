@@ -214,7 +214,7 @@ fun PlayerScreen(
         }
     }
     val audioLabel = remember(activeRadioName, audioDelay) {
-        activeRadioName?.trim()?.takeIf { it.isNotEmpty() }?.let { "$it $audioDelay" }
+        activeRadioName?.trim()?.takeIf { it.isNotEmpty() }?.let { "$it ${audioDelay}s" }
     }
     val statsText = remember(playbackStats, transportLabel, audioLabel) {
         formatPlaybackStats(playbackStats, transportLabel, audioLabel)
@@ -961,7 +961,7 @@ fun PlayerIconButton(
  * Qualitat: resolució + bitrate nominal.
  * Àudio: nom de la ràdio o YouTube + retard, només si hi ha àudio auxiliar actiu.
  * Descàrrega: peers + bitrate real mesurat pel motor.
- * Exemple: `WARP Activat · 720x1080 4 Mbps · Rac1 -8 · 5 peers 4.7 Mbps`.
+ * Exemple: `WARP Activat · 720x1080 4 Mbps · Rac1 -8s · 5 peers 4.7 Mbps`.
  */
 internal fun formatPlaybackStats(
     stats: PlaybackStats,
