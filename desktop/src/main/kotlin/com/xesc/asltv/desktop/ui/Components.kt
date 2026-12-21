@@ -63,7 +63,6 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 private val imageCache = ConcurrentHashMap<String, ImageBitmap>()
-private val failedImages = ConcurrentHashMap.newKeySet<String>()
 
 /** Carrega una imatge dels recursos del JAR (p. ex. icon.png o logo.png). */
 fun loadResourceBitmap(name: String): ImageBitmap? = runCatching {
@@ -75,7 +74,7 @@ fun loadResourceBitmap(name: String): ImageBitmap? = runCatching {
 fun rememberRemoteImage(url: String?): ImageBitmap? {
     var image by remember(url) { mutableStateOf(url?.let { imageCache[it] }) }
     LaunchedEffect(url) {
-        if (url.isNullOrBlank() || image != null || url in failedImages) return@LaunchedEffect
+        if (url.isNullOrBlank() || image != null) return@LaunchedEffect
         val loaded = withContext(Dispatchers.IO) {
             try {
                 val request = Request.Builder().url(url).header("User-Agent", "ASLTV").build()
@@ -93,8 +92,8 @@ fun rememberRemoteImage(url: String?): ImageBitmap? {
             if (bitmap != null) {
                 imageCache[url] = bitmap
                 image = bitmap
-            } else failedImages.add(url)
-        } else failedImages.add(url)
+            }
+        }
     }
     return image
 }
@@ -116,17 +115,19 @@ fun RemoteLogo(
     corner: Dp = 10.dp
 ) {
     val shape = RoundedCornerShape(corner)
+    val image = rememberRemoteImage(url)
     Box(
         modifier = modifier.size(size).clip(shape).background(SurfaceElevated).border(1.dp, CardBorder, shape),
         contentAlignment = Alignment.Center
     ) {
-        RemoteImage(
-            url = url,
-            modifier = Modifier.size(size),
-            contentScale = ContentScale.Fit
-        )
-        val image = rememberRemoteImage(url)
-        if (image == null) {
+        if (image != null) {
+            Image(
+                bitmap = image,
+                contentDescription = null,
+                modifier = Modifier.size(size),
+                contentScale = ContentScale.Fit
+            )
+        } else {
             Text(
                 text = fallbackText.trim().take(1).uppercase().ifEmpty { "?" },
                 color = AccentGold,

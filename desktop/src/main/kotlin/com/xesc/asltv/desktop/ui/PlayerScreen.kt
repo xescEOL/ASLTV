@@ -40,8 +40,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xesc.asltv.desktop.AppContainer
 import com.xesc.asltv.desktop.player.AudioOption
+import com.xesc.asltv.desktop.player.PlaybackStats
 import com.xesc.asltv.desktop.player.PlayerController
 import com.xesc.asltv.desktop.player.PlayerUiState
+import com.xesc.asltv.desktop.warp.WarpTunnelState
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @Composable
@@ -75,8 +78,6 @@ fun PlayerScreen(
                         else "Carregant canal...",
                         color = TextPrimary, fontSize = 13.sp
                     )
-                    Spacer(Modifier.weight(1f))
-                    state.engineLabel?.let { MutedText(it, maxLines = 1) }
                 }
             }
             Row(Modifier.weight(1f).fillMaxWidth()) {
@@ -168,6 +169,23 @@ private fun PlayerTopBar(
     onToggleFullscreen: () -> Unit
 ) {
     val controller = container.playerController
+    val warpState by container.warpTunnelManager.state.collectAsState()
+    val engineState by container.engineManager.state.collectAsState()
+    val isAceStreamContent = remember(state.url) {
+        val url = state.url.orEmpty()
+        url.contains("/streams/ace/", ignoreCase = true) || url.contains("/ace/getstream", ignoreCase = true)
+    }
+    val transportLabel = remember(isAceStreamContent, engineState.externalEngine, warpState.state) {
+        if (isAceStreamContent && engineState.externalEngine == null &&
+            warpState.state == WarpTunnelState.Running
+        ) "WARP Activat" else null
+    }
+    val audioLabel = remember(state.activeRadioName, state.audioDelay) {
+        state.activeRadioName?.trim()?.takeIf { it.isNotEmpty() }?.let { "$it ${state.audioDelay}s" }
+    }
+    val statsText = remember(state.playbackStats, transportLabel, audioLabel) {
+        formatPlaybackStats(state.playbackStats, transportLabel, audioLabel)
+    }
     Row(
         Modifier.fillMaxWidth().height(58.dp).background(SidebarBg)
             .border(1.dp, DividerColor, RoundedCornerShape(0.dp)).padding(horizontal = 12.dp),
@@ -192,15 +210,9 @@ private fun PlayerTopBar(
                     maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
             }
-            val subtitle = buildString {
-                state.engineLabel?.let { append(it) }
-                if (state.activeRadioName != null) {
-                    if (isNotEmpty()) append(" · ")
-                    append("Ràdio: ${state.activeRadioName}")
-                    append(" · retard ${state.audioDelay}s")
-                }
+            if (!state.isAudioOnly && statsText != null) {
+                MutedText(statsText, maxLines = 1, fontSize = 11.sp)
             }
-            if (subtitle.isNotBlank()) MutedText(subtitle, maxLines = 1, fontSize = 11.sp)
         }
         SecondaryButton(
             if (state.isPlaying) "⏸ Pausa" else "▶ Reproduir",
@@ -380,6 +392,57 @@ private fun PlayerSidePanel(container: AppContainer, state: PlayerUiState) {
             }
         }
         Spacer(Modifier.height(12.dp))
+    }
+}
+
+/**
+ * Mateix format que l'indicador de reproducció d'Android:
+ * `WARP Activat · 1920x1080 10 Mbps · Rac1 -8s · 2 peers 15 Mbps`.
+ * Les dades que falten s'ometen.
+ */
+internal fun formatPlaybackStats(
+    stats: PlaybackStats,
+    transportLabel: String?,
+    audioLabel: String? = null
+): String? {
+    val quality = mutableListOf<String>()
+    val download = mutableListOf<String>()
+
+    val width = stats.width
+    val height = stats.height
+    if (width != null && height != null && width > 0 && height > 0) {
+        quality.add("${width}x${height}")
+    }
+    stats.nominalBitrateBps?.takeIf { it > 0 }?.let { bps ->
+        quality.add(formatBitrate(bps))
+    }
+    stats.peers?.takeIf { it >= 0 }?.let { peers ->
+        download.add(if (peers == 1) "1 peer" else "$peers peers")
+    }
+    stats.actualBitrateBps?.takeIf { it > 0 }?.let { bps ->
+        download.add(formatBitrate(bps))
+    }
+
+    val groups = buildList {
+        transportLabel?.let { add(it) }
+        if (quality.isNotEmpty()) add(quality.joinToString(" "))
+        audioLabel?.let { add(it) }
+        if (download.isNotEmpty()) add(download.joinToString(" "))
+    }
+    return groups.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+}
+
+private fun formatBitrate(bps: Long): String {
+    val mbps = bps / 1_000_000.0
+    return if (mbps >= 1.0) {
+        val value = if (mbps % 1.0 == 0.0) {
+            String.format(Locale.US, "%.0f", mbps)
+        } else {
+            String.format(Locale.US, "%.1f", mbps)
+        }
+        "$value Mbps"
+    } else {
+        "${(bps / 1000).coerceAtLeast(1)} kbps"
     }
 }
 

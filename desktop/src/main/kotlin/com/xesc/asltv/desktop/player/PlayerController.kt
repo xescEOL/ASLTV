@@ -18,6 +18,7 @@ import com.xesc.asltv.desktop.util.ManualContent
 import com.xesc.asltv.desktop.util.ManualContentParser
 import com.xesc.asltv.desktop.util.planDelayChange
 import com.xesc.asltv.desktop.youtube.YouTubeRepository
+import com.google.gson.JsonParser
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -42,6 +43,15 @@ data class PlayTarget(
 )
 
 data class PlaylistChannel(val name: String, val url: String, val logo: String? = null)
+
+/** Dades reals de reproducció per al petit indicador de la cantonada (igual que Android). */
+data class PlaybackStats(
+    val width: Int? = null,
+    val height: Int? = null,
+    val nominalBitrateBps: Long? = null,
+    val actualBitrateBps: Long? = null,
+    val peers: Int? = null
+)
 
 sealed interface AudioOption {
     val label: String
@@ -83,7 +93,8 @@ data class PlayerUiState(
     val selectedTrackId: Int? = null,
     val epgInfo: EpgChannelInfo? = null,
     val playlistChannels: List<PlaylistChannel> = emptyList(),
-    val currentPlaylistIndex: Int = -1
+    val currentPlaylistIndex: Int = -1,
+    val playbackStats: PlaybackStats = PlaybackStats()
 )
 
 /**
@@ -165,6 +176,14 @@ class PlayerController(
     private var delayEpoch = 0
     private var auxGeneration = 0
     private var defaultTrackId: Int? = null
+    private var statsPollJob: Job? = null
+    private var statsGeneration = 0
+    private val statsHttp by lazy {
+        Network.http.newBuilder()
+            .connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+    }
 
     private fun now() = System.currentTimeMillis()
     private fun update(transform: (PlayerUiState) -> PlayerUiState) = _state.update(transform)
@@ -179,6 +198,7 @@ class PlayerController(
         // El retard guardat només s'aplica si l'usuari prem expressament "Aplicar" al avís.
         stopAuxAudio(restoreVideo = true)
         resetDelayState()
+        resetPlaybackStats()
         auxRetryCount = 0
         Log.i(TAG, "Obrint canal '${target.name}': ${target.url}")
         currentChannelKey = target.channelKey
@@ -250,6 +270,7 @@ class PlayerController(
         epgJob?.cancel(); epgJob = null
         stopAuxAudio()
         resetDelayState()
+        resetPlaybackStats()
         update {
             it.copy(
                 isAuxActive = false, isPlaying = false, isLoading = false, showAudioSelector = false,
@@ -432,6 +453,7 @@ class PlayerController(
         Log.i(TAG, "Obrint vídeo amb VLC: $url (tipus=${contentType ?: "desconegut"}, radio=$isRadio)")
         watchdogJob?.cancel(); playbackPollerJob?.cancel(); audioTracksJob?.cancel()
         defaultTrackId = null
+        resetPlaybackStats()
         update {
             it.copy(
                 url = url, isAudioOnly = isRadio, isLoading = true, isPlaying = false, playbackError = null,
@@ -450,6 +472,7 @@ class PlayerController(
         }
         video.playUrl(url)
         if (isRadio) video.setMuted(false)
+        startStatsPolling(url)
 
         val generation = openGeneration
         watchdogJob = scope.launch {
@@ -474,6 +497,15 @@ class PlayerController(
                 delay(1000)
                 val playing = video.isPlaying
                 if (_state.value.isPlaying != playing) update { it.copy(isPlaying = playing) }
+                if (!_state.value.isAudioOnly) {
+                    val dims = video.videoDimension()
+                    if (dims != null) {
+                        val stats = _state.value.playbackStats
+                        if (stats.width != dims.first || stats.height != dims.second) {
+                            update { it.copy(playbackStats = stats.copy(width = dims.first, height = dims.second)) }
+                        }
+                    }
+                }
                 // Mentre hi hagi àudio auxiliar actiu, el vídeo principal ha d'estar sempre silenciat
                 // (també si VLC reinicia la sortida d'àudio en connectar el directe).
                 if (playing && _state.value.isAuxActive) {
@@ -1200,6 +1232,71 @@ class PlayerController(
         update { it.copy(appliedDelaySeconds = appliedDelaySeconds) }
     }
 
+    private fun resetPlaybackStats() {
+        statsGeneration++
+        statsPollJob?.cancel()
+        statsPollJob = null
+        update { it.copy(playbackStats = PlaybackStats()) }
+    }
+
+    private fun publishEngineStats(stats: OutpaceStats) {
+        update { state ->
+            state.copy(
+                playbackStats = state.playbackStats.copy(
+                    nominalBitrateBps = stats.nominalBitrateBps,
+                    actualBitrateBps = stats.actualBitrateBps,
+                    peers = stats.peers
+                )
+            )
+        }
+    }
+
+    private data class OutpaceStats(
+        val nominalBitrateBps: Long?,
+        val actualBitrateBps: Long?,
+        val peers: Int?
+    )
+
+    private fun startStatsPolling(url: String) {
+        val statusUrl = outpaceStatusUrl(url) ?: return
+        val generation = statsGeneration
+        statsPollJob = scope.launch {
+            while (isActive && generation == statsGeneration) {
+                val stats = withContext(Dispatchers.IO) { fetchOutpaceStats(statusUrl) }
+                if (generation != statsGeneration) return@launch
+                if (stats != null) publishEngineStats(stats)
+                delay(15_000)
+            }
+        }
+    }
+
+    private fun outpaceStatusUrl(url: String): String? {
+        val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return null
+        val segments = uri.path?.split('/')?.filter { it.isNotEmpty() } ?: return null
+        val streamsIndex = segments.indexOf("streams")
+        if (streamsIndex < 0 || streamsIndex + 2 >= segments.size) return null
+        if (segments[streamsIndex + 1] != "ace") return null
+        val host = uri.host ?: return null
+        val hostPart = if (host.contains(":")) "[$host]" else host
+        val portPart = if (uri.port != -1) ":${uri.port}" else ""
+        val id = segments[streamsIndex + 2]
+        return "${uri.scheme ?: "http"}://$hostPart$portPart/streams/ace/$id/status"
+    }
+
+    private fun fetchOutpaceStats(statusUrl: String): OutpaceStats? = runCatching {
+        val request = Request.Builder().url(statusUrl).header("User-Agent", "ASLTV").build()
+        statsHttp.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return@use null
+            val body = response.body?.string() ?: return@use null
+            val json = JsonParser.parseString(body).asJsonObject
+            val metadata = json.get("metadata")?.takeIf { it.isJsonObject }?.asJsonObject
+            val nominal = metadata?.get("bitrate")?.takeIf { it.isJsonPrimitive }?.asLong?.takeIf { it > 0 }
+            val actual = json.get("bitrate")?.takeIf { it.isJsonPrimitive }?.asLong?.takeIf { it > 0 }
+            val peers = if (json.has("peers") && json.get("peers").isJsonPrimitive) json.get("peers").asInt else null
+            OutpaceStats(nominal, actual, peers)
+        }
+    }.getOrNull()
+
     private fun resetDelayState() {
         delayEpoch++
         delayJob?.cancel(); delayJob = null
@@ -1227,6 +1324,9 @@ class PlayerController(
         youtubeResolveJob?.cancel()
         youtubeCheckJob?.cancel()
         pendingAuxStartJob?.cancel()
+        statsPollJob?.cancel()
+        statsPollJob = null
+        statsGeneration++
         aux.release()
         video.release()
     }

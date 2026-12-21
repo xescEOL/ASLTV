@@ -291,6 +291,10 @@ class VideoEngine(
 
     fun timeMs(): Long = runCatching { mp()?.status()?.time() ?: -1L }.getOrDefault(-1L)
     fun lengthMs(): Long = runCatching { mp()?.status()?.length() ?: -1L }.getOrDefault(-1L)
+    fun videoDimension(): Pair<Int, Int>? = runCatching {
+        val d = mp()?.video()?.videoDimension()
+        if (d != null && d.width > 0 && d.height > 0) d.width to d.height else null
+    }.getOrNull()
 
     fun togglePause() {
         val p = mp() ?: return
