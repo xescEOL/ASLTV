@@ -63,29 +63,20 @@ fun PlayerScreen(
             }
             // Barra d'estat FORA del SwingPanel: el canvas natiu de VLC tapa qualsevol
             // overlay de Compose que hi hagi a sobre, per això l'estat es mostra aquí.
-            val delayCountdown = state.delayCountdown
-            val delayAdjusting = state.isAdjustingDelay
-            if (state.isLoading || delayCountdown != null || delayAdjusting) {
+            if (state.isLoading) {
                 Row(
                     Modifier.fillMaxWidth().background(SurfaceElevated).padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (state.isLoading) {
-                        CircularProgressIndicator(Modifier.size(16.dp), color = AccentGold, strokeWidth = 2.dp)
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            if (state.engineLabel != null) "Connectant amb el directe... (els canals AceStream en fred poden trigar uns segons)"
-                            else "Carregant canal...",
-                            color = TextPrimary, fontSize = 13.sp
-                        )
-                        Spacer(Modifier.weight(1f))
-                        state.engineLabel?.let { MutedText(it, maxLines = 1) }
-                    } else {
-                        Text(
-                            if (delayCountdown != null && delayCountdown > 0) "Ajustant retard: ${delayCountdown}s" else "Reajustant retard...",
-                            color = AccentGold, fontSize = 13.sp, fontWeight = FontWeight.SemiBold
-                        )
-                    }
+                    CircularProgressIndicator(Modifier.size(16.dp), color = AccentGold, strokeWidth = 2.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        if (state.engineLabel != null) "Connectant amb el directe... (els canals AceStream en fred poden trigar uns segons)"
+                        else "Carregant canal...",
+                        color = TextPrimary, fontSize = 13.sp
+                    )
+                    Spacer(Modifier.weight(1f))
+                    state.engineLabel?.let { MutedText(it, maxLines = 1) }
                 }
             }
             Row(Modifier.weight(1f).fillMaxWidth()) {
@@ -401,11 +392,18 @@ private fun DelayControls(controller: PlayerController, state: PlayerUiState) {
                 Text("${sliderValue.roundToInt()} s", color = AccentGold, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.width(12.dp))
                 Column {
+                    // Sempre dues línies: mentre s'aplica es substitueix "Aplicat" per "Aplicant"
+                    // perquè el recuadre no canviï de mida.
                     MutedText("Seleccionat: ${state.audioDelay} s")
-                    MutedText("Aplicat: ${state.appliedDelaySeconds} s")
-                    when {
-                        state.delayCountdown != null -> MutedText("Ajustant retard: ${state.delayCountdown}s", color = WarningAmber)
-                        state.isAdjustingDelay -> MutedText("Reajustant retard...", color = WarningAmber)
+                    val applying = state.delayCountdown != null || state.isAdjustingDelay
+                    if (applying) {
+                        val countdown = state.delayCountdown
+                        Text(
+                            text = if (countdown != null && countdown > 0) "Aplicant retard: ${countdown}s" else "Aplicant retard...",
+                            color = WarningAmber, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                    } else {
+                        MutedText("Aplicat: ${state.appliedDelaySeconds} s")
                     }
                 }
             }

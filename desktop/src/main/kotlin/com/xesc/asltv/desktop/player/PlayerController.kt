@@ -463,6 +463,11 @@ class PlayerController(
                 delay(1000)
                 val playing = video.isPlaying
                 if (_state.value.isPlaying != playing) update { it.copy(isPlaying = playing) }
+                // Mentre hi hagi àudio auxiliar actiu, el vídeo principal ha d'estar sempre silenciat
+                // (també si VLC reinicia la sortida d'àudio en connectar el directe).
+                if (playing && _state.value.isAuxActive) {
+                    video.setMuted(true)
+                }
             }
         }
         audioTracksJob = scope.launch {
@@ -732,6 +737,12 @@ class PlayerController(
             if (!_state.value.isAuxActive || currentAuxType == AuxType.NONE || currentAuxUrl != url) {
                 auxStartPending = false
                 return@launch
+            }
+            // El vídeo pot haver arrencat després de silenciar-lo: torna a silenciar-lo abans de l'àudio auxiliar.
+            if (_state.value.isAuxActive) {
+                video.setMuted(true)
+                delay(150)
+                video.setMuted(true)
             }
             auxStartPending = false
             playAuxAudio(url, isYouTube, isLive)

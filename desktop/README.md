@@ -131,7 +131,7 @@ s'executa si `desktop/runtime/vlc/libvlc.dll` existeix.
   binaris `outpace.exe`, `wireproxy.exe` i VLC portable dins
   `app\resources\bin` i `app\resources\vlc`.
 - `packageMsi` / `packageExe` generen l'instal·lador amb tot inclòs
-  (`build\compose\binaries\main\msi\ASLTV-1.0.2.msi`) i requereixen WiX
+  (`build\compose\binaries\main\msi\ASLTV-1.0.3.msi`) i requereixen WiX
   Toolset (el plugin de Compose el descarrega sol).
 
 Si empaquetes sense haver executat abans `scripts\fetch-binaries.ps1`, pots
