@@ -332,7 +332,7 @@ private fun SideNav(container: AppContainer, current: AppScreen, onNavigate: (Ap
             }
         }
         Spacer(Modifier.height(10.dp))
-        MutedText("ASLTV 1.0.7 · AGPL-3.0-or-later", fontSize = 10.sp)
+        MutedText("ASLTV 1.0.8 · AGPL-3.0-or-later", fontSize = 10.sp)
     }
 }
 

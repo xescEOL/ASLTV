@@ -135,10 +135,13 @@ class ChannelRepository {
         writeEntityList(list.map { if (it.userUrl == userUrl) updated else it })
     }
 
-    suspend fun refreshIfStale() {
+    suspend fun refreshIfStale() = refreshAll(force = false)
+
+    /** Actualitza totes les llistes desades; si `force` és true no mira l'interval de 6 hores. */
+    suspend fun refreshAll(force: Boolean = true) {
         _savedLists.value.forEach { entity ->
-            if (System.currentTimeMillis() - entity.lastUpdated >= UPDATE_INTERVAL_MS) {
-                runCatching { refreshList(entity.userUrl, force = false) }
+            if (force || System.currentTimeMillis() - entity.lastUpdated >= UPDATE_INTERVAL_MS) {
+                runCatching { refreshList(entity.userUrl, force = true) }
                     .onFailure { Log.w(TAG, "Actualització automàtica fallida per ${entity.name}: ${it.message}") }
             }
         }

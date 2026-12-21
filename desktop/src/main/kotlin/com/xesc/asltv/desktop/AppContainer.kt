@@ -57,13 +57,13 @@ class AppContainer {
     @Volatile private var closed = false
 
     fun start() {
-        Log.i("App", "ASLTV Windows 1.0.7 iniciant-se (dades: ${com.xesc.asltv.desktop.data.AppPaths.dataDir})")
+        Log.i("App", "ASLTV Windows 1.0.8 iniciant-se (dades: ${com.xesc.asltv.desktop.data.AppPaths.dataDir})")
         // 1. Túnel WARP automàtic (si està activat) i motor a punt.
         warpTunnelManager.startIfEnabled()
         engineManager.warmUp()
-        // 2. Actualització de llistes en obrir l'app i cada 6 hores.
+        // 2. Actualització de totes les llistes en obrir l'app i cada 6 hores.
         scope.launch(Dispatchers.IO) {
-            runCatching { channelRepository.refreshIfStale() }
+            runCatching { channelRepository.refreshAll(force = true) }
             while (isActive && !closed) {
                 delay(6 * 60 * 60 * 1000L)
                 runCatching { channelRepository.refreshIfStale() }
