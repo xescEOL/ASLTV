@@ -4,14 +4,16 @@ param(
     [string]$OutpaceZip = ""
 )
 
-# Descarrega els binaris de runtime per a ASLTV Windows (x64):
-#   runtime/bin/outpace.exe    - Outpace Engine 1.5.1 (Windows x64)
+# Prepara els binaris de runtime per a ASLTV Windows (x64):
+#   runtime/bin/outpace.exe    - Outpace Engine 1.4.0+fix634.3 amb els pedaços
+#                                d'ASLTV (inclou OUTPACE_CATALOG_PROXY i rutes de
+#                                control selectiu). S'agafa del prebuilt inclòs
+#                                al repositori (desktop\prebuilt\windows-x64).
 #   runtime/bin/wireproxy.exe  - wireproxy 1.1.3 (Windows amd64)
 #   runtime/vlc/               - VLC portable 3.0.x (win64)
 #
-# Per al túnel WARP selectiu cal un build d'Outpace amb el pedaç
-# OUTPACE_CATALOG_PROXY. Si en tens un, passa'l amb -OutpaceZip <zip> o
-# copia'l manualment a runtime/bin/outpace.exe (vegeu desktop/README.md).
+# L'usuari final no ha de fer res: els binaris queden dins l'instal·lador.
+# Per reconstruir outpace.exe des del codi font: scripts\build-outpace-windows.ps1.
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -51,24 +53,34 @@ function Copy-WithRetry([string]$src, [string]$dst) {
 }
 
 try {
-    # 1. Outpace
+    # 1. Outpace (build propi amb els pedaços d'ASLTV)
     $outpacePath = Join-Path $bin "outpace.exe"
+    $prebuilt = Join-Path $root "prebuilt\windows-x64\outpace.exe"
     if ($Force -or -not (Test-Path $outpacePath)) {
         if ($OutpaceZip -ne "") {
             $zip = $OutpaceZip
+            $outDir = Join-Path $tmp "outpace"
+            Expand-Archive -LiteralPath $zip -DestinationPath $outDir -Force
+            $exe = Get-ChildItem -Path $outDir -Recurse -Filter "outpace.exe" | Select-Object -First 1
+            if ($null -eq $exe) { throw "outpace.exe no s'ha trobat dins l'arxiu" }
+            Copy-WithRetry $exe.FullName $outpacePath
+        } elseif (Test-Path $prebuilt) {
+            Copy-WithRetry $prebuilt $outpacePath
+            Write-Host "outpace.exe copiat del build amb pedaços inclòs (prebuilt\windows-x64)"
         } else {
             $version = "1.5.1"
             $zip = Join-Path $tmp "outpace.zip"
             Download "https://github.com/outpace-stream/outpace-engine/releases/download/v$version/outpace-$version-x86_64-pc-windows-msvc.zip" $zip
+            $outDir = Join-Path $tmp "outpace"
+            Expand-Archive -LiteralPath $zip -DestinationPath $outDir -Force
+            $exe = Get-ChildItem -Path $outDir -Recurse -Filter "outpace.exe" | Select-Object -First 1
+            if ($null -eq $exe) { throw "outpace.exe no s'ha trobat dins l'arxiu" }
+            Copy-WithRetry $exe.FullName $outpacePath
+            Write-Warning "prebuilt\windows-x64\outpace.exe no existeix: s'ha descarregat l'Outpace oficial (sense pedaç WARP selectiu)"
         }
-        $outDir = Join-Path $tmp "outpace"
-        Expand-Archive -LiteralPath $zip -DestinationPath $outDir -Force
-        $exe = Get-ChildItem -Path $outDir -Recurse -Filter "outpace.exe" | Select-Object -First 1
-        if ($null -eq $exe) { throw "outpace.exe no s'ha trobat dins l'arxiu" }
-        Copy-WithRetry $exe.FullName $outpacePath
         Write-Host ("outpace.exe: " + (Get-FileHash $outpacePath -Algorithm SHA256).Hash)
     } else {
-        Write-Host "outpace.exe ja existeix (fes servir -Force per tornar-lo a descarregar)"
+        Write-Host "outpace.exe ja existeix (fes servir -Force per tornar-lo a copiar)"
     }
 
     # 2. wireproxy

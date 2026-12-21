@@ -23,8 +23,9 @@ aplicació.
 - **EPG XMLTV:** fitxers `.xml` i `.xml.gz`, programa actual i següent a la
   llista de canals i al reproductor, amb `epghora`, redirecció ES2→ES1 i SQLite.
 - **Motor AceStream integrat:** detecta un motor extern a `127.0.0.1:6878` o
-  arrenca `outpace.exe` com a procés fill (perfil d'estabilitat, logs, estat del
-  camí de control, aturada per inactivitat, reinici automàtic).
+  arrenca `outpace.exe` (build propi amb WARP selectiu inclòs) com a procés
+  fill: perfil d'estabilitat, logs, estat del camí de control, aturada per
+  inactivitat i reinici automàtic.
 - **Túnel WARP selectiu:** `wireproxy.exe` local amb SOCKS5 autenticat; només el
   trànsit de control d'Outpace hi passa. Botons activar/aturar, arrencada
   automàtica en obrir l'app, comprovar, renovar claus i logs.
@@ -50,27 +51,49 @@ powershell -NoProfile -ExecutionPolicy Bypass -File desktop\scripts\fetch-binari
 
 El script deixa:
 
-- `desktop/runtime/bin/outpace.exe` — Outpace Engine 1.5.1 (Windows x64)
+- `desktop/runtime/bin/outpace.exe` — Outpace Engine 1.4.0+fix634.3 amb els
+  pedaços d'ASLTV (copiat de `desktop/prebuilt/windows-x64/outpace.exe`,
+  SHA-256 `B02C1EA387AA25FBC4C39550DEC6B40791BB5BE02B3785F1B77BDAD72702A36A`).
 - `desktop/runtime/bin/wireproxy.exe` — wireproxy 1.1.3 (Windows amd64)
 - `desktop/runtime/vlc/` — VLC portable 3.0.x (win64)
 
 L'aplicació també pot fer servir un VLC ja instal·lat al sistema o indicar-ne
 una carpeta amb la variable d'entorn `VLC_HOME`.
 
-### Pedaç WARP selectiu d'Outpace
+**L'usuari final no ha de fer res especial:** tots aquests binaris queden dins
+de l'instal·lador MSI/EXE. Només cal instal·lar ASLTV, obrir-lo i afegir la
+llista des de Paràmetres.
 
-El binari oficial d'Outpace **no** inclou el pedaç `OUTPACE_CATALOG_PROXY`
-d'ASLTV. Sense aquest pedaç, WARP funciona i Outpace arrenca, però el trànsit de
-control del motor no passa pel túnel selectiu (el motor ignora la variable).
+### Outpace amb WARP selectiu (inclòs)
 
-Per tenir el túnel selectiu complet, compila un `outpace.exe` amb el pedaç:
+El binari d'Outpace de `prebuilt/windows-x64/outpace.exe` és un build propi
+sobre el commit `6d0b8b98` amb:
 
-1. Clona `https://github.com/outpace-stream/outpace-engine` al commit
-   `6d0b8b982a6c7ecd9740d6f50d76f4797bb57c80`.
-2. Aplica `docs/engine/asltv-1.6.0.patch` del repositori ASLTV.
-3. Compila amb Rust MSVC: `cargo build --release --locked -p ace-engine --bin outpace`.
-4. Copia `target\release\outpace.exe` a `desktop\runtime\bin\outpace.exe`
-   (o passa el zip amb `fetch-binaries.ps1 -OutpaceZip <zip>`).
+- `docs/engine/asltv-1.5.3.patch` (correccions #626/#629/#634/#635),
+- `desktop/patches/asltv-catalog-proxy-base.patch` (base `OUTPACE_CATALOG_PROXY`),
+- `docs/engine/asltv-1.6.0.patch` (proxy de control selectiu i
+  `OUTPACE_CONTROL_ROUTES`),
+- `desktop/patches/outpace-windows-no-jemalloc.patch` (allocator del sistema a
+  Windows, igual que el build MSVC oficial).
+
+Així el catàleg, les APIs, el registre i els descriptors d'Outpace passen pel
+túnel WARP selectiu, mentre els peers, els trackers i el vídeo continuen
+directes. L'Outpace oficial de GitHub no porta aquests pedaços; per això no es
+descarrega per defecte.
+
+Per reconstruir-lo des del codi font (opcional, només per a desenvolupadors):
+
+```powershell
+# Amb Visual Studio C++ Build Tools (toolchain MSVC):
+.\desktop\scripts\build-outpace-windows.ps1
+
+# O amb la toolchain GNU + MinGW-w64 (p. ex. winlibs):
+.\desktop\scripts\build-outpace-windows.ps1 `
+  -Toolchain 1.100.1-x86_64-pc-windows-gnu -MinGWBin C:\mingw64\bin
+```
+
+El script descarrega Outpace al commit `6d0b8b98`, hi aplica els pedaços, compila
+`outpace.exe` i el copia a `desktop\runtime\bin\outpace.exe`.
 
 ## Executar en desenvolupament
 

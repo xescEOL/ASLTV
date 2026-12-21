@@ -13,11 +13,14 @@ Llicència: GNU Affero General Public License v3.0 o posterior.
 Codi font: $ASLTV_SOURCE_URL
 
 MOTOR ACESTREAM
-Outpace Engine (https://github.com/outpace-stream/outpace-engine)
+Outpace Engine 1.4.0+fix634.3 (https://github.com/outpace-stream/outpace-engine)
 Llicència: GNU Affero General Public License v3.0 o posterior.
-El binari outpace.exe de Windows s'inclou al runtime de l'aplicació. Per al
-túnel WARP selectiu cal el build amb el pedaç OUTPACE_CATALOG_PROXY
-(docs/engine/asltv-1.6.0.patch del repositori ASLTV).
+El binari outpace.exe de Windows s'inclou dins l'aplicació. És un build propi
+sobre el commit 6d0b8b98 amb les correccions #626/#629/#634/#635 i els pedaços
+de proxy de catàleg selectiu i rutes de control (OUTPACE_CATALOG_PROXY i
+OUTPACE_CONTROL_ROUTES). Font i pedaços complets al repositori d'ASLTV
+(docs/engine/asltv-1.5.3.patch, docs/engine/asltv-1.6.0.patch i
+desktop/patches/).
 
 TÚNEL WARP SELECTIU
 Wireproxy (windtf/wireproxy): ISC. Codi font: $WIREPROXY_SOURCE_URL
