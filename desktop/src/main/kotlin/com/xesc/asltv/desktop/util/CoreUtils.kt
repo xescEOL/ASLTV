@@ -310,11 +310,46 @@ object EpgParser {
     }
 }
 
-/** Log simple amb memòria per mostrar-lo a la interfície. */
+/** Detecció d'emojis de bandera de país als noms de canal (com a FlagHelper d'Android). */
+object FlagHelper {
+    private fun isRegionalIndicator(cp: Int) = cp in 0x1F1E6..0x1F1FF
+
+    fun extractFlag(channelName: String): String? {
+        var i = 0
+        while (i < channelName.length) {
+            val cp = channelName.codePointAt(i)
+            if (isRegionalIndicator(cp)) {
+                val next = i + Character.charCount(cp)
+                if (next < channelName.length) {
+                    val cp2 = channelName.codePointAt(next)
+                    if (isRegionalIndicator(cp2)) {
+                        val end = next + Character.charCount(cp2)
+                        return channelName.substring(i, end)
+                    }
+                }
+            }
+            i += Character.charCount(cp)
+        }
+        return null
+    }
+
+    fun nameWithoutFlag(channelName: String): String {
+        var result = channelName
+        while (true) {
+            val flag = extractFlag(result) ?: break
+            result = result.replace(flag, "")
+        }
+        return result.trim()
+    }
+}
+
+/** Log amb memòria per a la interfície i fitxer a %LOCALAPPDATA%\ASLTV\logs\asltv.log. */
 object Log {
     private const val MAX = 600
+    private const val MAX_LOG_BYTES = 4L * 1024 * 1024
     private val lines = ArrayDeque<String>()
     private val listeners = java.util.concurrent.CopyOnWriteArrayList<(String) -> Unit>()
+    private val fileLock = Any()
 
     fun d(tag: String, message: String) = add("D/$tag: $message")
     fun i(tag: String, message: String) = add("I/$tag: $message")
@@ -326,14 +361,31 @@ object Log {
     }
 
     private fun add(line: String) {
-        val stamped = "${java.time.LocalTime.now().withNano(0)} $line"
+        val stamped = "${java.time.LocalDateTime.now().withNano(0)} $line"
         synchronized(lines) {
             if (lines.size >= MAX) lines.removeFirst()
             lines.addLast(stamped)
         }
+        writeToFile(stamped)
         listeners.forEach { runCatching { it(stamped) } }
+    }
+
+    private fun writeToFile(line: String) {
+        synchronized(fileLock) {
+            runCatching {
+                val dir = com.xesc.asltv.desktop.data.AppPaths.logsDir
+                val file = java.io.File(dir, "asltv.log")
+                if (file.length() > MAX_LOG_BYTES) {
+                    val old = java.io.File(dir, "asltv.old.log")
+                    if (old.exists()) old.delete()
+                    file.renameTo(old)
+                }
+                file.appendText(line + "\n", Charsets.UTF_8)
+            }
+        }
     }
 
     fun recent(): List<String> = synchronized(lines) { lines.toList() }
     fun onLine(listener: (String) -> Unit) { listeners.add(listener) }
+    fun logFile(): java.io.File = java.io.File(com.xesc.asltv.desktop.data.AppPaths.logsDir, "asltv.log")
 }

@@ -1,4 +1,4 @@
-﻿package com.xesc.asltv.desktop.engine
+package com.xesc.asltv.desktop.engine
 
 import com.xesc.asltv.desktop.data.AppPaths
 import com.xesc.asltv.desktop.util.Log
@@ -95,7 +95,7 @@ object ExternalEngineDetector {
             if (versionResponse?.code == 200) {
                 val body = versionResponse.body.trim()
                 val version = Regex("\"version\"\\s*:\\s*\"([^\"]+)\"").find(body)?.groupValues?.getOrNull(1)
-                Log.i("AceStreamExternal", "Motor AceStream extern detectat a $host:$port (versiÃ³=$version)")
+                Log.i("AceStreamExternal", "Motor AceStream extern detectat a $host:$port (versió=$version)")
                 return ExternalEngineInfo(host, port, version, isOutpace = body.contains("outpace", ignoreCase = true))
             }
         }
@@ -122,7 +122,7 @@ object EngineProxyReconciler {
             return EngineProxyDecision(
                 action = EngineProxyAction.WAIT,
                 controlPath = if (appliedProxy != null) EngineControlPath.WARP_PENDING else EngineControlPath.DIRECT,
-                detail = "WARP s'estÃ  reiniciant; el motor esperarÃ  que torni a estar operatiu."
+                detail = "WARP s'està reiniciant; el motor esperarà que torni a estar operatiu."
             )
         }
         if (appliedProxy == desiredProxy) {
@@ -130,9 +130,9 @@ object EngineProxyReconciler {
                 action = EngineProxyAction.NONE,
                 controlPath = if (appliedProxy != null) EngineControlPath.WARP else EngineControlPath.DIRECT,
                 detail = if (appliedProxy != null) {
-                    "El catÃ leg i les APIs surten pel tÃºnel selectiu; el vÃ­deo i els peers van directes."
+                    "El catàleg i les APIs surten pel túnel selectiu; el vídeo i els peers van directes."
                 } else {
-                    "El motor no tÃ© cap proxy WARP actiu; el catÃ leg sortirÃ  directe."
+                    "El motor no té cap proxy WARP actiu; el catàleg sortirà directe."
                 }
             )
         }
@@ -143,21 +143,21 @@ object EngineProxyReconciler {
                 controlPath = if (desiredWarp) EngineControlPath.WARP_PENDING else EngineControlPath.DIRECT,
                 detail = when {
                     activeStreams == true && desiredWarp ->
-                        "WARP ja funciona; el motor es reiniciarÃ  quan acabi el canal actual."
+                        "WARP ja funciona; el motor es reiniciarà quan acabi el canal actual."
                     activeStreams == true ->
-                        "WARP no estÃ  actiu; el motor continua directe fins que acabi el canal actual."
+                        "WARP no està actiu; el motor continua directe fins que acabi el canal actual."
                     desiredWarp ->
                         "No s'ha pogut comprovar si hi ha un canal actiu; no es reinicia per seguretat."
                     else ->
-                        "No s'ha pogut comprovar si hi ha un canal actiu; el proxy anterior es netejarÃ  mÃ©s tard."
+                        "No s'ha pogut comprovar si hi ha un canal actiu; el proxy anterior es netejarà més tard."
                 }
             )
         }
         return EngineProxyDecision(
             action = EngineProxyAction.RESTART,
             controlPath = if (desiredProxy != null) EngineControlPath.WARP_PENDING else EngineControlPath.DIRECT,
-            detail = if (desiredProxy != null) "Reiniciant el motor per aplicar el tÃºnel WARP..."
-            else "Reiniciant el motor per tornar a connexiÃ³ directa..."
+            detail = if (desiredProxy != null) "Reiniciant el motor per aplicar el túnel WARP..."
+            else "Reiniciant el motor per tornar a connexió directa..."
         )
     }
 }
@@ -194,7 +194,7 @@ object EngineLauncher {
                 }
                 return port
             } catch (_: Exception) {
-                // Prova el segÃ¼ent.
+                // Prova el següent.
             }
         }
         return null
@@ -220,12 +220,12 @@ object EngineAssets {
 }
 
 /**
- * Localitza binaris externs al costat de l'aplicaciÃ³ o a la carpeta de dades.
- * Ordre: ASLTV_BIN_DIR, runtime/bin del projecte/instalÂ·laciÃ³, %LOCALAPPDATA%/ASLTV/bin,
+ * Localitza binaris externs al costat de l'aplicació o a la carpeta de dades.
+ * Ordre: ASLTV_BIN_DIR, runtime/bin del projecte/instal·lació, %LOCALAPPDATA%/ASLTV/bin,
  * i recurs embegut al JAR (/bin/<name>).
  */
 object BinaryResolver {
-    /** Directoris on pot viure l'aplicaciÃ³ empaquetada (jpackage / Compose distributable). */
+    /** Directoris on pot viure l'aplicació empaquetada (jpackage / Compose distributable). */
     fun appDirs(): List<File> = buildList {
         System.getProperty("jpackage.app-path")?.takeIf { it.isNotBlank() }?.let { path ->
             File(path).parentFile?.let { add(it) }

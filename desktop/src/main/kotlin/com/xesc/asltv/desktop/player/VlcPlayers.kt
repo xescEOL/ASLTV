@@ -1,4 +1,4 @@
-﻿package com.xesc.asltv.desktop.player
+package com.xesc.asltv.desktop.player
 
 import com.xesc.asltv.desktop.data.AppPaths
 import com.xesc.asltv.desktop.engine.RuntimePaths
@@ -12,7 +12,7 @@ import java.io.File
 
 /**
  * Localitza libVLC: primer VLC portable dins del runtime de l'app
- * (runtime/vlc, %LOCALAPPDATA%/ASLTV/vlc o VLC_HOME) i si no, una instalÂ·laciÃ³ del sistema.
+ * (runtime/vlc, %LOCALAPPDATA%/ASLTV/vlc o VLC_HOME) i si no, una instal·lació del sistema.
  */
 object VlcRuntime {
     @Volatile private var available: Boolean? = null
@@ -104,12 +104,15 @@ interface PlaybackHandle {
     val isPlaying: Boolean
 }
 
-/** Reproductor de vÃ­deo principal, incrustat a la finestra amb EmbeddedMediaPlayerComponent (SwingPanel). */
+/** Reproductor de vídeo principal, incrustat a la finestra amb EmbeddedMediaPlayerComponent (SwingPanel). */
 class VideoEngine(
     private val onPlaybackError: (String) -> Unit,
     private val onEnded: () -> Unit
 ) : PlaybackHandle {
     private var component: EmbeddedMediaPlayerComponent? = null
+
+    /** Doble clic sobre el vídeo (per entrar/sortir de pantalla completa). */
+    @Volatile var onDoubleClick: (() -> Unit)? = null
 
     fun getOrCreateComponent(): EmbeddedMediaPlayerComponent? {
         component?.let { return it }
@@ -117,9 +120,18 @@ class VideoEngine(
         return try {
             val c = EmbeddedMediaPlayerComponent(*VlcRuntime.factoryArgs())
             c.mediaPlayer().events().addMediaPlayerEventListener(object : MediaPlayerEventAdapter() {
-                override fun error(mediaPlayer: MediaPlayer) { onPlaybackError("Error de reproducciÃ³ del vÃ­deo") }
+                override fun error(mediaPlayer: MediaPlayer) { onPlaybackError("Error de reproducció del vídeo") }
                 override fun finished(mediaPlayer: MediaPlayer) { onEnded() }
             })
+            val doubleClick = object : java.awt.event.MouseAdapter() {
+                override fun mouseClicked(e: java.awt.event.MouseEvent) {
+                    if (e.button == java.awt.event.MouseEvent.BUTTON1 && e.clickCount >= 2) {
+                        onDoubleClick?.invoke()
+                    }
+                }
+            }
+            c.addMouseListener(doubleClick)
+            runCatching { c.videoSurfaceComponent()?.addMouseListener(doubleClick) }
             component = c
             c
         } catch (e: Throwable) {
@@ -130,13 +142,48 @@ class VideoEngine(
 
     private fun mp(): MediaPlayer? = component?.mediaPlayer()
 
+    @Volatile private var pendingUrl: String? = null
+
+    private fun isSurfaceDisplayable(c: EmbeddedMediaPlayerComponent): Boolean = runCatching {
+        c.isDisplayable && c.isShowing && (c.videoSurfaceComponent()?.isDisplayable ?: true)
+    }.getOrDefault(false)
+
     override fun playUrl(url: String) {
-        val p = mp() ?: return
-        runCatching { p.media().play(url) }
-            .onFailure { onPlaybackError("No s'ha pogut obrir el vÃ­deo: ${it.message}") }
+        val c = component ?: return
+        if (!isSurfaceDisplayable(c)) {
+            // El SwingPanel encara no és a la jerarquia visible (canvi de pantalla):
+            // VLC exigeix que la superfície sigui displayable abans de reproduir.
+            pendingUrl = url
+            schedulePendingPlay(c, 0)
+            return
+        }
+        pendingUrl = null
+        doPlay(url)
     }
 
-    override fun stop() { runCatching { mp()?.controls()?.stop() } }
+    private fun schedulePendingPlay(c: EmbeddedMediaPlayerComponent, attempt: Int) {
+        javax.swing.Timer(80) { ev ->
+            (ev.source as? javax.swing.Timer)?.stop()
+            val url = pendingUrl ?: return@Timer
+            if (isSurfaceDisplayable(c)) {
+                pendingUrl = null
+                doPlay(url)
+            } else if (attempt < 50) {
+                schedulePendingPlay(c, attempt + 1)
+            }
+        }.apply { isRepeats = false; start() }
+    }
+
+    private fun doPlay(url: String) {
+        val p = mp() ?: return
+        runCatching { p.media().play(url) }
+            .onFailure { onPlaybackError("No s'ha pogut obrir el vídeo: ${it.message}") }
+    }
+
+    override fun stop() {
+        pendingUrl = null
+        runCatching { mp()?.controls()?.stop() }
+    }
     override fun setPaused(paused: Boolean) { runCatching { mp()?.controls()?.setPause(paused) } }
     override fun setSpeed(speed: Float) { runCatching { mp()?.controls()?.setRate(speed) } }
     override fun setMuted(muted: Boolean) { runCatching { mp()?.audio()?.setMute(muted) } }
@@ -153,7 +200,11 @@ class VideoEngine(
     }
 
     fun audioTracks(): List<Pair<Int, String>> = runCatching {
-        mp()?.audio()?.trackDescriptions()?.map { it.id() to (it.description() ?: "Pista ${it.id()}") }.orEmpty()
+        // L'id -1 de VLC és "Deshabilitar": no és una pista seleccionable.
+        mp()?.audio()?.trackDescriptions()
+            ?.filter { it.id() >= 0 }
+            ?.map { it.id() to (it.description() ?: "Pista ${it.id()}") }
+            .orEmpty()
     }.getOrDefault(emptyList())
 
     fun setAudioTrack(id: Int) { runCatching { mp()?.audio()?.setTrack(id) } }
@@ -164,7 +215,7 @@ class VideoEngine(
     }
 }
 
-/** Reproductor d'Ã udio auxiliar (rÃ dios externes i directes de YouTube), sense sortida de vÃ­deo. */
+/** Reproductor d'àudio auxiliar (ràdios externes i directes de YouTube), sense sortida de vídeo. */
 class AuxEngine(
     private val onPlaybackError: (String) -> Unit
 ) : PlaybackHandle {
@@ -178,13 +229,13 @@ class AuxEngine(
             val f = MediaPlayerFactory(*VlcRuntime.factoryArgs(listOf("--no-video")))
             val p = f.mediaPlayers().newMediaPlayer()
             p.events().addMediaPlayerEventListener(object : MediaPlayerEventAdapter() {
-                override fun error(mediaPlayer: MediaPlayer) { onPlaybackError("Error de reproducciÃ³ de l'Ã udio") }
+                override fun error(mediaPlayer: MediaPlayer) { onPlaybackError("Error de reproducció de l'àudio") }
             })
             factory = f
             player = p
             p
         } catch (e: Throwable) {
-            Log.e("VLC", "No s'ha pogut crear el reproductor d'Ã udio: ${e.message}", e)
+            Log.e("VLC", "No s'ha pogut crear el reproductor d'àudio: ${e.message}", e)
             null
         }
     }
@@ -192,7 +243,7 @@ class AuxEngine(
     override fun playUrl(url: String) {
         val p = ensurePlayer() ?: return
         runCatching { p.media().play(url) }
-            .onFailure { onPlaybackError("No s'ha pogut obrir l'Ã udio: ${it.message}") }
+            .onFailure { onPlaybackError("No s'ha pogut obrir l'àudio: ${it.message}") }
     }
 
     override fun stop() { runCatching { player?.controls()?.stop() } }

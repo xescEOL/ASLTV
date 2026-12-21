@@ -16,10 +16,13 @@ aplicació.
 - **Canals i grups:** logos, banner, miralls (diverses fonts del mateix canal),
   contingut manual (ID/enllaç AceStream o URL IPTV) i missatge informatiu.
 - **Reproductor integrat (libVLC/vlcj):** HLS, DASH, TS, MP4/MKV, MP3/AAC,
-  RTSP, llistes IPTV M3U i streams AceStream via Outpace.
+  RTSP, llistes IPTV M3U i streams AceStream via Outpace. Pantalla completa
+  real (sense barra de títol ni de tasques) amb **F11**, **doble clic** sobre
+  el vídeo per entrar/sortir i **Esc** per sortir.
 - **Àudio auxiliar:** ràdios externes (`audiovideo: true`) i directes de
-  YouTube (NewPipe Extractor) al selector d'àudio, amb retard de **-40 a 180 s**
-  i memòria per canal (i per font de YouTube).
+  YouTube (NewPipe Extractor) integrats a la columna dreta del reproductor
+  (sense popups), amb retard de **-40 a 180 s** i memòria per canal (i per
+  font de YouTube).
 - **EPG XMLTV:** fitxers `.xml` i `.xml.gz`, programa actual i següent a la
   llista de canals i al reproductor, amb `epghora`, redirecció ES2→ES1 i SQLite.
 - **Motor AceStream integrat:** detecta un motor extern a `127.0.0.1:6878` o
@@ -124,7 +127,7 @@ s'executa si `desktop/runtime/vlc/libvlc.dll` existeix.
   binaris `outpace.exe`, `wireproxy.exe` i VLC portable dins
   `app\resources\bin` i `app\resources\vlc`.
 - `packageMsi` / `packageExe` generen l'instal·lador amb tot inclòs
-  (`build\compose\binaries\main\msi\ASLTV-1.0.0.msi`) i requereixen WiX
+  (`build\compose\binaries\main\msi\ASLTV-1.0.1.msi`) i requereixen WiX
   Toolset (el plugin de Compose el descarrega sol).
 
 Si empaquetes sense haver executat abans `scripts\fetch-binaries.ps1`, pots
@@ -138,6 +141,8 @@ recursos empaquetats, a la carpeta de l'aplicació, a `ASLTV_BIN_DIR` /
 
 - Dades: `%LOCALAPPDATA%\ASLTV` (es pot sobreescriure amb `ASLTV_DATA_DIR`).
   - `lists.json`, `settings.json`, `warp.json`, `epg.db`
+  - `logs/asltv.log` (registre de diagnòstic; també accessible des de
+    Paràmetres → Obrir registre)
   - `engine/data`, `engine/cache` (estat i memòria cau d'Outpace)
   - `warp/wireproxy.conf` (escriptura per a wireproxy)
   - `bin/` (binaris extrets de recursos si n'hi ha)

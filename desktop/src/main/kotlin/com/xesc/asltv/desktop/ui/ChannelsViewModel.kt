@@ -180,7 +180,7 @@ class ChannelsViewModel(
 
     fun playTarget(channel: MirrorGroup, station: Station, signalNumber: Int? = null): PlayTarget = PlayTarget(
         url = station.url.trim(),
-        name = channel.name,
+        name = com.xesc.asltv.desktop.util.FlagHelper.nameWithoutFlag(channel.name),
         logo = station.image?.takeIf { it.isNotBlank() } ?: channel.image,
         signalNumber = signalNumber,
         channelKey = ChannelKey.from(channel.name, station.url),

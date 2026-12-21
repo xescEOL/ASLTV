@@ -1,4 +1,4 @@
-﻿package com.xesc.asltv.desktop.ui
+package com.xesc.asltv.desktop.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -59,11 +59,11 @@ fun SettingsScreen(container: AppContainer, onPlayManual: () -> Unit) {
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(28.dp)
         ) {
-            Text("ParÃ metres", color = TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            Text("Paràmetres", color = TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(18.dp))
             Column(Modifier.widthIn(max = 1040.dp), verticalArrangement = Arrangement.spacedBy(22.dp)) {
 
-                // â”€â”€ Llistes de canals â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+                // ── Llistes de canals ────────────────────────────────────────
                 Column {
                     SectionTitle("Llistes de canals")
                     Spacer(Modifier.height(10.dp))
@@ -106,7 +106,7 @@ fun SettingsScreen(container: AppContainer, onPlayManual: () -> Unit) {
                     }
                 }
 
-                // â”€â”€ Tipus de llista â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+                // ── Tipus de llista ──────────────────────────────────────────
                 Column {
                     SectionTitle("Tipus de llista")
                     Spacer(Modifier.height(10.dp))
@@ -119,8 +119,8 @@ fun SettingsScreen(container: AppContainer, onPlayManual: () -> Unit) {
                             onClick = { vm.setLiteMode(false) }
                         )
                         ListTypeCard(
-                            title = "BÃ sica",
-                            description = "NomÃ©s canals marcats com a bÃ sics",
+                            title = "Bàsica",
+                            description = "Només canals marcats com a bàsics",
                             selected = state.isLiteMode,
                             modifier = Modifier.weight(1f),
                             onClick = { vm.setLiteMode(true) }
@@ -128,16 +128,16 @@ fun SettingsScreen(container: AppContainer, onPlayManual: () -> Unit) {
                     }
                 }
 
-                // â”€â”€ Contingut manual â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+                // ── Contingut manual ─────────────────────────────────────────
                 ManualContentCard(container, onPlayManual)
 
-                // â”€â”€ Motor AceStream â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+                // ── Motor AceStream ──────────────────────────────────────────
                 EngineSection(container, onShowLicenses = { showLicenses = true })
 
-                // â”€â”€ TÃºnel WARP â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+                // ── Túnel WARP ───────────────────────────────────────────────
                 WarpSection(container)
 
-                // â”€â”€ InformaciÃ³ del sistema â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+                // ── Informació del sistema ───────────────────────────────────
                 SystemInfoCard()
             }
             Spacer(Modifier.height(30.dp))
@@ -153,7 +153,7 @@ fun SettingsScreen(container: AppContainer, onPlayManual: () -> Unit) {
     }
 
     if (showLicenses) {
-        AsltvDialog(title = "LlicÃ¨ncies i codi font", onDismiss = { showLicenses = false }, maxWidth = 620.dp) {
+        AsltvDialog(title = "Llicències i codi font", onDismiss = { showLicenses = false }, maxWidth = 620.dp) {
             Text(LicenseInfo.SUMMARY, color = TextSecondary, fontSize = 12.sp, lineHeight = 18.sp)
         }
     }
@@ -179,7 +179,7 @@ private fun SavedListCard(list: SavedListInfo, vm: SettingsViewModel) {
                     }
                 }
                 if (list.author.isNotBlank()) MutedText("Autor: ${list.author}")
-                MutedText("${list.groupCount} grups Â· ${list.channelCount} canals Â· actualitzada ${formatDateTime(list.lastUpdated)}", maxLines = 2)
+                MutedText("${list.groupCount} grups · ${list.channelCount} canals · actualitzada ${formatDateTime(list.lastUpdated)}", maxLines = 2)
                 MutedText(list.userUrl, maxLines = 1, fontSize = 11.sp)
                 if (!list.epgUrl.isNullOrBlank()) MutedText("EPG: ${list.epgUrl}", maxLines = 1, fontSize = 11.sp)
             }
@@ -222,7 +222,7 @@ private fun ListTypeCard(title: String, description: String, selected: Boolean, 
 private fun AddListDialog(isBusy: Boolean, onDismiss: () -> Unit, onAdd: (String) -> Unit) {
     var url by remember { mutableStateOf("") }
     AsltvDialog(title = "Afegeix una llista nova", onDismiss = onDismiss) {
-        MutedText("Enganxa la URL pÃºblica del fitxer JSON de la llista. Si no inclou http:// o https://, s'assumeix https://.")
+        MutedText("Enganxa la URL pública del fitxer JSON de la llista. Si no inclou http:// o https://, s'assumeix https://.")
         Spacer(Modifier.height(12.dp))
         AsltvTextField(
             value = url,
@@ -232,7 +232,7 @@ private fun AddListDialog(isBusy: Boolean, onDismiss: () -> Unit, onAdd: (String
         )
         Spacer(Modifier.height(14.dp))
         Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-            SecondaryButton("CancelÂ·lar", onClick = onDismiss)
+            SecondaryButton("Cancel·lar", onClick = onDismiss)
             Spacer(Modifier.width(10.dp))
             GoldButton(if (isBusy) "Descarregant..." else "Afegir", onClick = { onAdd(url) }, enabled = !isBusy && url.isNotBlank())
         }
@@ -248,14 +248,14 @@ private fun ManualContentCard(container: AppContainer, onPlayManual: () -> Unit)
         Spacer(Modifier.height(10.dp))
         CardBox(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp)) {
-                MutedText("Enganxa un ID/enllaÃ§ AceStream (acestream://â€¦) o una URL IPTV (http, https, rtsp o rtmp) per reproduir-lo sense afegir-lo a la llista.")
+                MutedText("Enganxa un ID/enllaç AceStream (acestream://…) o una URL IPTV (http, https, rtsp o rtmp) per reproduir-lo sense afegir-lo a la llista.")
                 Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     AsltvTextField(
                         value = input,
                         onValueChange = { input = it; error = null },
                         modifier = Modifier.weight(1f),
-                        placeholder = "acestream://â€¦ o https://â€¦/canal.m3u8"
+                        placeholder = "acestream://… o https://…/canal.m3u8"
                     )
                     Spacer(Modifier.width(10.dp))
                     GoldButton("Reproduir", enabled = input.isNotBlank(), onClick = {
@@ -314,7 +314,7 @@ private fun EngineSection(container: AppContainer, onShowLicenses: () -> Unit) {
                     Spacer(Modifier.width(8.dp))
                     Text("Motor intern: $statusLabel", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.weight(1f))
-                    MutedText("Outpace ${EngineAssets.OUTPACE_VERSION} Â· ${if (engineState.internalPort != null) "port ${engineState.internalPort}" else "sense port"}")
+                    MutedText("Outpace ${EngineAssets.OUTPACE_VERSION} · ${if (engineState.internalPort != null) "port ${engineState.internalPort}" else "sense port"}")
                 }
                 engineState.message?.let {
                     Spacer(Modifier.height(6.dp))
@@ -325,23 +325,23 @@ private fun EngineSection(container: AppContainer, onShowLicenses: () -> Unit) {
                 if (external != null) {
                     Text(
                         "Motor extern detectat: ${external.displayAddress}" +
-                                (external.version?.let { " (versiÃ³ $it)" } ?: "") +
-                                " Â· ${if (external.isOutpace) "Outpace" else "AceStream compatible"}",
+                                (external.version?.let { " (versió $it)" } ?: "") +
+                                " · ${if (external.isOutpace) "Outpace" else "AceStream compatible"}",
                         color = AccentBlue, fontSize = 13.sp
                     )
                 } else {
-                    MutedText("Cap motor extern detectat a 127.0.0.1:6878. S'utilitzarÃ  el motor intern inclÃ²s.")
+                    MutedText("Cap motor extern detectat a 127.0.0.1:6878. S'utilitzarà el motor intern inclòs.")
                 }
                 Spacer(Modifier.height(8.dp))
                 val pathLabel = when (engineState.controlPath) {
-                    EngineControlPath.DIRECT -> "ConnexiÃ³ directa"
-                    EngineControlPath.WARP -> "TÃºnel WARP selectiu"
+                    EngineControlPath.DIRECT -> "Connexió directa"
+                    EngineControlPath.WARP -> "Túnel WARP selectiu"
                     EngineControlPath.WARP_PENDING -> "WARP pendent"
                     EngineControlPath.EXTERNAL -> "Motor extern"
-                    null -> "â€”"
+                    null -> "—"
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    MutedText("CamÃ­ de control: ", fontSize = 12.sp)
+                    MutedText("Camí de control: ", fontSize = 12.sp)
                     Text(pathLabel, color = AccentGold, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
                 engineState.controlDetail?.let { MutedText(it, maxLines = 3) }
@@ -353,7 +353,7 @@ private fun EngineSection(container: AppContainer, onShowLicenses: () -> Unit) {
                         GoldButton("Iniciar motor", onClick = { engine.startInternal() }, enabled = external == null && engineState.internalState != InternalEngineState.STOPPING)
                     }
                     SecondaryButton(if (engineState.externalChecking) "Comprovant..." else "Comprovar motor extern", onClick = { engine.refreshExternal() })
-                    SecondaryButton("LlicÃ¨ncies i codi font", onClick = onShowLicenses)
+                    SecondaryButton("Llicències i codi font", onClick = onShowLicenses)
                 }
             }
         }
@@ -378,7 +378,7 @@ private fun WarpSection(container: AppContainer) {
         }
     }
     Column {
-        SectionTitle("TÃºnel WARP selectiu")
+        SectionTitle("Túnel WARP selectiu")
         Spacer(Modifier.height(10.dp))
         CardBox(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp)) {
@@ -397,12 +397,12 @@ private fun WarpSection(container: AppContainer) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     StatusDot(color, 10.dp)
                     Spacer(Modifier.width(8.dp))
-                    Text("TÃºnel: $label", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Túnel: $label", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.weight(1f))
                     val details = buildList {
                         warpState.proxyPort?.let { add("SOCKS5 127.0.0.1:$it") }
                         warpState.latencyMs?.let { add("${it} ms") }
-                    }.joinToString(" Â· ")
+                    }.joinToString(" · ")
                     if (details.isNotBlank()) MutedText(details)
                 }
                 (warpState.state as? WarpTunnelState.Error)?.message?.let {
@@ -412,21 +412,21 @@ private fun WarpSection(container: AppContainer) {
                 }
                 Spacer(Modifier.height(8.dp))
                 MutedText(
-                    "NomÃ©s el trÃ nsit de control del motor (catÃ leg, APIs, registre i descriptors) passa per WARP; " +
-                            "els peers, els trackers, el vÃ­deo i la resta del trÃ nsit continuen directes. " +
-                            "No cal instalÂ·lar cap client WARP: wireproxy s'executa des de l'aplicaciÃ³."
+                    "Només el trànsit de control del motor (catàleg, APIs, registre i descriptors) passa per WARP; " +
+                            "els peers, els trackers, el vídeo i la resta del trànsit continuen directes. " +
+                            "No cal instal·lar cap client WARP: wireproxy s'executa des de l'aplicació."
                 )
                 Spacer(Modifier.height(10.dp))
                 CheckRow(
-                    label = "Iniciar automÃ ticament en obrir l'app",
+                    label = "Iniciar automàticament en obrir l'app",
                     checked = warpState.autoStart,
                     onChange = { warp.setAutoStart(it) }
                 )
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     val active = warpState.state == WarpTunnelState.Running || warpState.state == WarpTunnelState.Starting
-                    if (active) GoldButton("Aturar tÃºnel", onClick = { warp.stop() })
-                    else GoldButton("Activar tÃºnel", onClick = { warp.start() })
+                    if (active) GoldButton("Aturar túnel", onClick = { warp.stop() })
+                    else GoldButton("Activar túnel", onClick = { warp.start() })
                     SecondaryButton("Comprovar", onClick = { warp.check() }, enabled = warpState.state == WarpTunnelState.Running)
                     SecondaryButton("Renovar claus", onClick = { warp.renewKeys() })
                 }
@@ -453,7 +453,7 @@ private fun CheckRow(label: String, checked: Boolean, onChange: (Boolean) -> Uni
                 .border(1.dp, if (checked) AccentGold else CardBorder, RoundedCornerShape(4.dp)),
             contentAlignment = Alignment.Center
         ) {
-            if (checked) Text("âœ“", color = Color.Black, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            if (checked) Text("✓", color = Color.Black, fontSize = 12.sp, fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.width(8.dp))
         Text(label, color = TextPrimary, fontSize = 13.sp)
@@ -463,12 +463,13 @@ private fun CheckRow(label: String, checked: Boolean, onChange: (Boolean) -> Uni
 @Composable
 private fun SystemInfoCard() {
     Column {
-        SectionTitle("Sistema i informaciÃ³")
+        SectionTitle("Sistema i informació")
         Spacer(Modifier.height(10.dp))
         CardBox(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                MutedText("ASLTV per a Windows Â· versiÃ³ 1.0.0 Â· Windows 10/11 x64")
+                MutedText("ASLTV per a Windows · versió 1.0.1 · Windows 10/11 x64")
                 MutedText("Carpeta de dades: ${AppPaths.dataDir.absolutePath}", maxLines = 2)
+                MutedText("Registre: ${com.xesc.asltv.desktop.util.Log.logFile().absolutePath}", maxLines = 2)
                 val outpace = BinaryResolver.find("outpace.exe")
                 val wireproxy = BinaryResolver.find("wireproxy.exe")
                 val vlcOk = VlcRuntime.ensureAvailable()
@@ -477,13 +478,16 @@ private fun SystemInfoCard() {
                 MutedText("wireproxy.exe: ${wireproxy?.absolutePath ?: "NO TROBAT (executa desktop/scripts/fetch-binaries.ps1)"}", maxLines = 2,
                     color = if (wireproxy != null) TextSecondary else WarningAmber)
                 MutedText(
-                    "libVLC: " + (if (vlcOk) (VlcRuntime.vlcDir?.absolutePath ?: "VLC del sistema") else "NO TROBAT (executa desktop/scripts/fetch-binaries.ps1 o instalÂ·la VLC)"),
+                    "libVLC: " + (if (vlcOk) (VlcRuntime.vlcDir?.absolutePath ?: "VLC del sistema") else "NO TROBAT (executa desktop/scripts/fetch-binaries.ps1 o instal·la VLC)"),
                     maxLines = 2, color = if (vlcOk) TextSecondary else WarningAmber
                 )
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     SecondaryButton("Obrir carpeta de dades", onClick = {
                         runCatching { Desktop.getDesktop().open(AppPaths.dataDir) }
+                    })
+                    SecondaryButton("Obrir registre", onClick = {
+                        runCatching { Desktop.getDesktop().open(com.xesc.asltv.desktop.util.Log.logFile().parentFile) }
                     })
                 }
             }

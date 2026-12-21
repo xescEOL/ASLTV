@@ -17,6 +17,7 @@ import com.xesc.asltv.desktop.util.AceStreamContent
 import com.xesc.asltv.desktop.util.ChannelKey
 import com.xesc.asltv.desktop.util.DelayLimits
 import com.xesc.asltv.desktop.util.EpgParser
+import com.xesc.asltv.desktop.util.FlagHelper
 import com.xesc.asltv.desktop.util.HlsAudioSelector
 import com.xesc.asltv.desktop.util.ManualContent
 import com.xesc.asltv.desktop.util.ManualContentParser
@@ -82,6 +83,16 @@ class CoreLogicTest {
 
         assertNull(HlsAudioSelector.selectAudioPlaylist("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nx.m3u8", "https://e.com/m.m3u8"))
         assertNull(HlsAudioSelector.selectAudioPlaylist("#EXTM3U", "https://e.com/m.m3u8"))
+    }
+
+    @Test
+    fun flagHelperDetectsRegionalIndicatorFlags() {
+        val flag = "\uD83C\uDDF7\uD83C\uDDFA"
+        val name = "Match! Football 2 $flag"
+        assertEquals(flag, FlagHelper.extractFlag(name))
+        assertEquals("Match! Football 2", FlagHelper.nameWithoutFlag(name))
+        assertNull(FlagHelper.extractFlag("DAZN LaLiga"))
+        assertEquals("DAZN LaLiga", FlagHelper.nameWithoutFlag("DAZN LaLiga"))
     }
 
     @Test

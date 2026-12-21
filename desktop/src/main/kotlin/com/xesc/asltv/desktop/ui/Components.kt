@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -39,6 +40,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -46,8 +51,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindow
+import androidx.compose.ui.window.rememberDialogState
 import com.xesc.asltv.desktop.data.Network
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -59,6 +64,12 @@ import java.util.concurrent.ConcurrentHashMap
 
 private val imageCache = ConcurrentHashMap<String, ImageBitmap>()
 private val failedImages = ConcurrentHashMap.newKeySet<String>()
+
+/** Carrega una imatge dels recursos del JAR (p. ex. icon.png o logo.png). */
+fun loadResourceBitmap(name: String): ImageBitmap? = runCatching {
+    val bytes = object {}.javaClass.getResourceAsStream("/$name")?.use { it.readBytes() } ?: return null
+    org.jetbrains.skia.Image.makeFromEncoded(bytes).toComposeImageBitmap()
+}.getOrNull()
 
 @Composable
 fun rememberRemoteImage(url: String?): ImageBitmap? {
@@ -177,14 +188,16 @@ fun SecondaryButton(
 fun CardBox(
     modifier: Modifier = Modifier,
     borderColor: Color = CardBorder,
+    borderWidth: Dp = 1.dp,
     background: Color = SurfaceCard,
+    shape: RoundedCornerShape = RoundedCornerShape(12.dp),
     content: @Composable () -> Unit
 ) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(12.dp),
+        shape = shape,
         color = background,
-        border = BorderStroke(1.dp, borderColor)
+        border = if (borderWidth > 0.dp) BorderStroke(borderWidth, borderColor) else null
     ) {
         content()
     }
@@ -298,29 +311,38 @@ fun AsltvDialog(
     maxWidth: Dp = 560.dp,
     content: @Composable () -> Unit
 ) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    // Finestra nativa separada (DialogWindow): el Dialog normal de Compose Desktop es
+    // dibuixa dins la mateixa finestra i queda tapat pel canvas natiu de VLC.
+    val state = rememberDialogState(width = maxWidth + 44.dp, height = 560.dp)
+    DialogWindow(
+        onCloseRequest = onDismiss,
+        state = state,
+        title = title,
+        resizable = false,
+        alwaysOnTop = true,
+        onPreviewKeyEvent = { event ->
+            if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
+                onDismiss()
+                true
+            } else false
+        }
     ) {
-        Surface(
-            modifier = Modifier.width(maxWidth).heightIn(max = 720.dp),
-            shape = RoundedCornerShape(16.dp),
-            color = DialogBg,
-            border = BorderStroke(1.dp, CardBorder)
-        ) {
-            Column(Modifier.padding(22.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        title,
-                        color = TextPrimary,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f)
-                    )
-                    SecondaryButton("Tancar", onClick = onDismiss, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp))
+        AsltvTheme {
+            Surface(modifier = Modifier.fillMaxSize(), color = DialogBg) {
+                Column(Modifier.fillMaxSize().padding(22.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            title,
+                            color = TextPrimary,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        SecondaryButton("Tancar", onClick = onDismiss, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp))
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { content() }
                 }
-                Spacer(Modifier.height(14.dp))
-                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) { content() }
             }
         }
     }

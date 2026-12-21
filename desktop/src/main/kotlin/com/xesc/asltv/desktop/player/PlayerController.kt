@@ -118,9 +118,7 @@ class PlayerController(
 
     // Els callbacks es connecten un cop creats els motors (vegeu init).
     val video: VideoEngine = VideoEngine(
-        onPlaybackError = { message ->
-            _state.update { it.copy(playbackError = message, isLoading = false, isPlaying = false) }
-        },
+        onPlaybackError = { message -> handleVideoError(message) },
         onEnded = { _state.update { it.copy(isPlaying = false) } }
     )
     val aux: AuxEngine = AuxEngine(onPlaybackError = { handleAuxPlaybackError() })
@@ -136,7 +134,10 @@ class PlayerController(
     private var epgJob: Job? = null
 
     private var lastUrl: String? = null
+    private var currentContentUrl: String? = null
     private var openGeneration = 0
+    private var videoErrorRetries = 0
+    private var videoRetryJob: Job? = null
     private var watchdogJob: Job? = null
     private var playbackPollerJob: Job? = null
     private var audioTracksJob: Job? = null
@@ -170,6 +171,9 @@ class PlayerController(
 
     fun open(target: PlayTarget) {
         val generation = ++openGeneration
+        videoErrorRetries = 0
+        videoRetryJob?.cancel()
+        Log.i(TAG, "Obrint canal '${target.name}': ${target.url}")
         currentChannelKey = target.channelKey
         currentChannelName = target.name
         currentChannelUrl = target.url
@@ -189,6 +193,9 @@ class PlayerController(
             )
         }
         startEpgTicker(generation)
+        // El panell lateral del reproductor mostra sempre el selector d'àudio i el retard.
+        rebuildAudioOptions()
+        refreshYouTubeRadios()
         scope.launch {
             val saved = runCatching { settingsRepository.getAudioProfile(target.channelKey) }.getOrNull()
             if (generation == openGeneration && currentChannelKey == target.channelKey &&
@@ -225,6 +232,8 @@ class PlayerController(
 
     fun close() {
         openGeneration++
+        videoRetryJob?.cancel(); videoRetryJob = null
+        Log.i(TAG, "Tancant el reproductor")
         epgJob?.cancel(); epgJob = null
         stopAuxAudio()
         resetDelayState()
@@ -260,6 +269,8 @@ class PlayerController(
 
     private fun playContent(url: String) {
         val generation = openGeneration
+        currentContentUrl = url
+        Log.i(TAG, "Reproduint contingut: $url")
         scope.launch {
             update {
                 it.copy(
@@ -270,12 +281,15 @@ class PlayerController(
             val aceId = AceStreamContent.extractId(url)
             if (aceId != null) {
                 update { it.copy(isLoading = true) }
+                Log.i(TAG, "AceStream: preparant el motor per al contingut $aceId")
                 val result = engineManager.prepare(aceId)
                 if (generation != openGeneration) return@launch
                 result.onSuccess { playback ->
+                    Log.i(TAG, "AceStream: URL de reproducció ${playback.url} (${playback.engineLabel})")
                     update { it.copy(engineLabel = playback.engineLabel) }
                     startVideoPlayback(playback.url, null)
                 }.onFailure { error ->
+                    Log.e(TAG, "No s'ha pogut iniciar el motor AceStream: ${error.message}")
                     update {
                         it.copy(
                             isLoading = false,
@@ -323,9 +337,46 @@ class PlayerController(
                     startVideoPlayback(resolvedUrl, contentType)
                 }
             } catch (e: Exception) {
+                Log.e(TAG, "Error preparant el contingut: ${e.message}", e)
                 if (generation == openGeneration) {
                     update { it.copy(isLoading = false, playbackError = "Error: ${e.message}") }
                 }
+            }
+        }
+    }
+
+    /** Reintenta la reproducció del contingut actual (des del botó de l'error). */
+    fun retryPlayback() {
+        val content = currentContentUrl ?: return
+        videoRetryJob?.cancel()
+        stopAuxAudio()
+        update {
+            it.copy(
+                isAuxActive = false, activeRadioName = null, auxError = null, showAudioSelector = false,
+                showDelaySelector = false, playbackError = null
+            )
+        }
+        resetDelayState()
+        video.stop()
+        playContent(content)
+    }
+
+    private fun handleVideoError(message: String) {
+        if (_state.value.url == null) return
+        Log.e(TAG, "Error de vídeo: $message")
+        update { it.copy(playbackError = message, isLoading = false, isPlaying = false) }
+        val content = currentContentUrl ?: return
+        if (videoErrorRetries < 1 && AceStreamContent.extractId(content) == null) {
+            // Un reintent automàtic per errors transitoris d'obertura (xarxa/TLS/HLS).
+            videoErrorRetries++
+            val generation = openGeneration
+            Log.i(TAG, "Reintent automàtic de reproducció (1/1)")
+            videoRetryJob?.cancel()
+            videoRetryJob = scope.launch {
+                delay(1200)
+                if (generation != openGeneration) return@launch
+                update { it.copy(playbackError = null) }
+                playContent(content)
             }
         }
     }
@@ -365,6 +416,7 @@ class PlayerController(
                 listOf(".mp3", ".aac", "stream", "audio", "radio").any { lower.contains(it) })
 
         lastUrl = url
+        Log.i(TAG, "Obrint vídeo amb VLC: $url (tipus=${contentType ?: "desconegut"}, radio=$isRadio)")
         watchdogJob?.cancel(); playbackPollerJob?.cancel(); audioTracksJob?.cancel()
         defaultTrackId = null
         update {
@@ -374,6 +426,7 @@ class PlayerController(
             )
         }
         if (video.getOrCreateComponent() == null) {
+            Log.e(TAG, "No s'ha trobat VLC (libvlc): ${VlcRuntime.errorDetail}")
             update {
                 it.copy(
                     isLoading = false,
@@ -387,9 +440,11 @@ class PlayerController(
 
         val generation = openGeneration
         watchdogJob = scope.launch {
-            val deadline = now() + 45_000
+            // Els canals AceStream en fred poden trigar 20-60 s a començar a enviar dades.
+            val deadline = now() + 90_000
             while (isActive && generation == openGeneration && now() < deadline) {
                 if (video.isPlaying) {
+                    Log.i(TAG, "VLC ha començat a reproduir: $url")
                     update { it.copy(isLoading = false, isPlaying = true) }
                     break
                 }
@@ -397,7 +452,8 @@ class PlayerController(
                 delay(300)
             }
             if (isActive && generation == openGeneration && !video.isPlaying && _state.value.playbackError == null && _state.value.isLoading) {
-                update { it.copy(isLoading = false, playbackError = "Temps d'espera exhaurit obrint el canal") }
+                Log.w(TAG, "Temps d'espera exhaurit obrint el canal: $url")
+                update { it.copy(isLoading = false, playbackError = "Temps d'espera exhaurit obrint el canal. Comprova la connexió o torna-ho a provar.") }
             }
         }
         playbackPollerJob = scope.launch {
@@ -591,6 +647,7 @@ class PlayerController(
         showDelaySelector: Boolean,
         saveProfile: Boolean
     ) {
+        Log.i(TAG, "Ràdio externa seleccionada: '$stationName' ($stationUrl) retard=${delaySeconds}s")
         stopAuxAudio()
         update { it.copy(auxError = null) }
         currentAuxType = AuxType.EXTERNAL
@@ -622,6 +679,7 @@ class PlayerController(
         showDelaySelector: Boolean,
         saveProfile: Boolean
     ) {
+        Log.i(TAG, "Ràdio YouTube seleccionada: '$sourceName' ($sourceId) retard=${delaySeconds}s")
         stopAuxAudio()
         update { it.copy(auxError = null) }
         currentAuxType = AuxType.YOUTUBE
@@ -706,6 +764,7 @@ class PlayerController(
         auxGeneration++
         update { it.copy(delayCountdown = null, isAdjustingDelay = false) }
         currentAuxUrl = url
+        Log.i(TAG, "Reproduint àudio auxiliar amb VLC: $url (youtube=$isYouTube, live=$isLive)")
         aux.stop()
         aux.setSpeed(1f)
         val targetDelay = DelayLimits.clamp(_state.value.audioDelay)

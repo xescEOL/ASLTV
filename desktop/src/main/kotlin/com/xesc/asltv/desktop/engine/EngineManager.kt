@@ -1,4 +1,4 @@
-﻿package com.xesc.asltv.desktop.engine
+package com.xesc.asltv.desktop.engine
 
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
@@ -47,11 +47,11 @@ data class AceStreamEngineState(
 data class AceStreamPlayback(val url: String, val isExternal: Boolean, val engineLabel: String)
 
 /**
- * Coordinador Ãºnic del motor AceStream a Windows (equivalent a
+ * Coordinador únic del motor AceStream a Windows (equivalent a
  * AceStreamEngineManager + AceStreamEngineService d'Android).
  *
- * Ordre de preferÃ¨ncia: motor extern a 127.0.0.1:6878 i, si no n'hi ha,
- * motor intern Outpace (outpace.exe) gestionat com a procÃ©s fill.
+ * Ordre de preferència: motor extern a 127.0.0.1:6878 i, si no n'hi ha,
+ * motor intern Outpace (outpace.exe) gestionat com a procés fill.
  */
 class EngineManager(
     private val scope: CoroutineScope,
@@ -78,6 +78,7 @@ class EngineManager(
     @Volatile private var reconcileRequested = false
     @Volatile private var lastPlaybackRequestAt = 0L
     @Volatile private var closed = false
+    @Volatile private var lastFatalLine: String? = null
     private var autoRestarted = false
     private var idleJob: Job? = null
     private var reconcileJob: Job? = null
@@ -100,6 +101,17 @@ class EngineManager(
         synchronized(logLock) {
             if (logs.size >= 400) logs.removeFirst()
             logs.addLast(line)
+        }
+    }
+
+    private fun handleEngineLine(line: String) {
+        addLog(line)
+        val trimmed = line.trim()
+        if (trimmed.contains("fatal:", ignoreCase = true) ||
+            trimmed.startsWith("Error:", ignoreCase = true) ||
+            trimmed.contains("os error 10048", ignoreCase = true)
+        ) {
+            lastFatalLine = trimmed.take(240)
         }
     }
 
@@ -128,7 +140,7 @@ class EngineManager(
         return last != 0L && System.currentTimeMillis() - last < PLAYBACK_REQUEST_GUARD_MS
     }
 
-    /** Escalfament en obrir l'aplicaciÃ³: detecta motor extern o arrenca l'intern. */
+    /** Escalfament en obrir l'aplicació: detecta motor extern o arrenca l'intern. */
     fun warmUp() {
         scope.launch {
             val current = _state.value
@@ -246,6 +258,7 @@ class EngineManager(
         if (engineProcess?.isAlive == true) return
         stopping = false
         proxyRestartPending = false
+        lastFatalLine = null
         updateInternal(InternalEngineState.PREPARING, null, "Preparant el motor AceStream...")
         try {
             addLog("Preparant Outpace ${EngineAssets.OUTPACE_VERSION} (Windows x64)")
@@ -264,14 +277,14 @@ class EngineManager(
             addLog("Outpace ${EngineAssets.OUTPACE_VERSION} x86_64: 127.0.0.1:$selectedPort, bind=${environment["OUTPACE_BIND"]}")
             addLog(
                 "Perfil d'estabilitat: prebuffer=${environment["OUTPACE_PREBUFFER_MS"]} ms, " +
-                "sessiÃ³=${environment["OUTPACE_SESSION_BUFFER"]}, upstreams=${environment["OUTPACE_MAX_ACTIVE_UPSTREAMS"]}, " +
+                "sessió=${environment["OUTPACE_SESSION_BUFFER"]}, upstreams=${environment["OUTPACE_MAX_ACTIVE_UPSTREAMS"]}, " +
                 "connexions=${environment["OUTPACE_MAX_PARALLEL_CONNECT"]}, port mapping=${environment["OUTPACE_ENABLE_PORT_MAPPING"]}"
             )
             addLog(
                 when {
-                    appliedProxy != null -> "Control: tÃºnel WARP selectiu (la resta de trÃ nsit va directe)"
-                    warp.state.value.state == WarpTunnelState.Starting -> "Control: directe (WARP encara s'estÃ  connectant)"
-                    else -> "Control: connexiÃ³ directa"
+                    appliedProxy != null -> "Control: túnel WARP selectiu (la resta de trànsit va directe)"
+                    warp.state.value.state == WarpTunnelState.Starting -> "Control: directe (WARP encara s'està connectant)"
+                    else -> "Control: connexió directa"
                 }
             )
             updateInternal(InternalEngineState.STARTING, selectedPort, "Iniciant motor intern...")
@@ -281,7 +294,7 @@ class EngineManager(
                 command = listOf(binary.absolutePath, "serve"),
                 workingDir = AppPaths.engineDataDir,
                 environment = environment,
-                onLine = { addLog(it) },
+                onLine = { handleEngineLine(it) },
                 onExit = { code -> serviceScope.launch { onProcessExit(code) } }
             )
             engineProcess = process
@@ -292,8 +305,9 @@ class EngineManager(
             }
             if (!waitUntilHealthy(selectedPort, START_TIMEOUT_MS)) {
                 if (stopping) { runCatching { process.destroy() }; engineProcess = null; return }
-                if (process.isAlive) throw IllegalStateException("El motor no ha respost a temps. Revisa la connexiÃ³ o el port.")
-                throw IllegalStateException("El motor s'ha aturat durant l'arrencada")
+                val extra = lastFatalLine?.let { " ($it)" } ?: ""
+                if (process.isAlive) throw IllegalStateException("El motor no ha respost a temps. Revisa la connexió o el port.$extra")
+                throw IllegalStateException("El motor s'ha aturat durant l'arrencada.$extra")
             }
             if (stopping) { runCatching { process.destroy() }; engineProcess = null; return }
             autoRestarted = false
@@ -305,7 +319,11 @@ class EngineManager(
         } catch (e: Exception) {
             Log.e(TAG, "No s'ha pogut iniciar el motor", e)
             appliedProxy = null
-            fail(e.message ?: "No s'ha pogut iniciar el motor AceStream")
+            val baseMessage = e.message ?: "No s'ha pogut iniciar el motor AceStream"
+            val message = if (lastFatalLine != null && !baseMessage.contains(lastFatalLine!!)) {
+                "$baseMessage (${lastFatalLine!!})"
+            } else baseMessage
+            fail(message)
         }
     }
 
@@ -417,9 +435,9 @@ class EngineManager(
     private fun updateControlForAppliedProxy() {
         val path = if (appliedProxy != null) EngineControlPath.WARP else EngineControlPath.DIRECT
         val detail = when {
-            appliedProxy != null -> "El catÃ leg i les APIs surten pel tÃºnel selectiu; el vÃ­deo i els peers van directes."
+            appliedProxy != null -> "El catàleg i les APIs surten pel túnel selectiu; el vídeo i els peers van directes."
             warp.state.value.state == WarpTunnelState.Starting -> "WARP encara s'estava connectant quan es va iniciar el motor."
-            else -> "El motor no tÃ© cap proxy WARP actiu; el catÃ leg sortirÃ  directe."
+            else -> "El motor no té cap proxy WARP actiu; el catàleg sortirà directe."
         }
         updateControl(path, detail)
     }
@@ -466,9 +484,9 @@ class EngineManager(
                 if (!wasPending) {
                     when {
                         decision.controlPath == EngineControlPath.WARP_PENDING ->
-                            addLog("WARP pendent: el motor es reiniciarÃ  quan no hi hagi cap canal actiu")
+                            addLog("WARP pendent: el motor es reiniciarà quan no hi hagi cap canal actiu")
                         desired == null && appliedProxy != null ->
-                            addLog("WARP aturat: el motor tornarÃ  a connexiÃ³ directa quan quedi lliure")
+                            addLog("WARP aturat: el motor tornarà a connexió directa quan quedi lliure")
                     }
                 }
             }
@@ -505,11 +523,11 @@ class EngineManager(
                 proxyRestartPending = true
                 updateControl(
                     if (desired != null) EngineControlPath.WARP_PENDING else EngineControlPath.DIRECT,
-                    "No s'ha reiniciat el motor perquÃ¨ encara hi ha un canal actiu."
+                    "No s'ha reiniciat el motor perquè encara hi ha un canal actiu."
                 )
                 return
             }
-            addLog("Reiniciant el motor intern per ${if (desired != null) "aplicar el tÃºnel WARP" else "tornar a connexiÃ³ directa"}...")
+            addLog("Reiniciant el motor intern per ${if (desired != null) "aplicar el túnel WARP" else "tornar a connexió directa"}...")
             updateControl(if (desired != null) EngineControlPath.WARP_PENDING else EngineControlPath.DIRECT, "Reiniciant el motor...")
             stopEngineProcess()
             if (stopping) return
@@ -561,7 +579,7 @@ class EngineManager(
         }
     }
 
-    /** Aturada immediata en tancar l'aplicaciÃ³ (sense esperar l'idle monitor). */
+    /** Aturada immediata en tancar l'aplicació (sense esperar l'idle monitor). */
     fun shutdownNow() {
         closed = true
         stopping = true

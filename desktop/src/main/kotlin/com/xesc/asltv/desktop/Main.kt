@@ -1,5 +1,6 @@
 package com.xesc.asltv.desktop
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,10 +13,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -26,15 +33,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.type
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.xesc.asltv.desktop.ui.loadResourceBitmap
+import java.awt.GraphicsEnvironment
+import java.awt.KeyEventDispatcher
+import java.awt.KeyboardFocusManager
+import java.awt.event.KeyEvent
 import androidx.compose.ui.window.Window
-import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.xesc.asltv.desktop.engine.InternalEngineState
@@ -62,16 +72,33 @@ private enum class AppScreen { CHANNELS, SETTINGS, PLAYER }
 
 fun main() = application {
     val container = remember { AppContainer().also { it.start() } }
-    val windowState = rememberWindowState(width = 1440.dp, height = 880.dp)
+    // Mida inicial adaptada a la pantalla i a l'escala de Windows (125 %, 150 %...)
+    val screenInfo = remember {
+        val ge = GraphicsEnvironment.getLocalGraphicsEnvironment()
+        val bounds = ge.maximumWindowBounds
+        val scale = runCatching {
+            ge.defaultScreenDevice.defaultConfiguration.defaultTransform.scaleX
+        }.getOrDefault(1.0).takeIf { it > 0.1 } ?: 1.0
+        val w = (bounds.width / scale - 24.0).coerceIn(980.0, 1440.0)
+        val h = (bounds.height / scale - 24.0).coerceIn(620.0, 880.0)
+        Triple(w, h, scale)
+    }
+    val windowState = rememberWindowState(width = screenInfo.first.dp, height = screenInfo.second.dp)
+    val appIcon = remember { loadResourceBitmap("icon.png")?.let { BitmapPainter(it) } }
     var screen by remember { mutableStateOf(AppScreen.CHANNELS) }
     var lastScreen by remember { mutableStateOf(AppScreen.CHANNELS) }
+    var isFullscreen by remember { mutableStateOf(false) }
+
+    fun applyFullscreen(fullscreen: Boolean) {
+        if (isFullscreen == fullscreen) return
+        isFullscreen = fullscreen
+        // Pantalla completa nativa (sense barra de títol ni barra de tasques) amb la API de Windows.
+        if (fullscreen) com.xesc.asltv.desktop.util.WindowsWindow.enterFullscreen("ASLTV")
+        else com.xesc.asltv.desktop.util.WindowsWindow.exitFullscreen("ASLTV")
+    }
 
     fun toggleFullscreen() {
-        windowState.placement = if (windowState.placement == WindowPlacement.Fullscreen) {
-            WindowPlacement.Floating
-        } else {
-            WindowPlacement.Fullscreen
-        }
+        applyFullscreen(!isFullscreen)
     }
 
     fun closeApp() {
@@ -81,8 +108,8 @@ fun main() = application {
 
     fun leavePlayer() {
         container.playerController.close()
-        if (windowState.placement == WindowPlacement.Fullscreen) {
-            windowState.placement = WindowPlacement.Floating
+        if (isFullscreen) {
+            applyFullscreen(false)
         }
         screen = lastScreen
     }
@@ -91,28 +118,50 @@ fun main() = application {
         onCloseRequest = ::closeApp,
         state = windowState,
         title = "ASLTV",
-        onKeyEvent = { event ->
-            if (event.type == KeyEventType.KeyDown && event.key == Key.F11) {
-                toggleFullscreen()
-                true
-            } else if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
-                if (windowState.placement == WindowPlacement.Fullscreen && screen != AppScreen.PLAYER) {
-                    windowState.placement = WindowPlacement.Floating
-                    true
-                } else if (windowState.placement == WindowPlacement.Fullscreen && screen == AppScreen.PLAYER) {
-                    windowState.placement = WindowPlacement.Floating
-                    true
-                } else {
-                    false
-                }
-            } else false
-        }
+        icon = appIcon
     ) {
         LaunchedEffect(Unit) {
-            window.minimumSize = Dimension(1100, 680)
+            val ge = GraphicsEnvironment.getLocalGraphicsEnvironment()
+            val bounds = ge.maximumWindowBounds
+            val scale = screenInfo.third
+            val minW = minOf(1000.0, bounds.width / scale - 16.0).toInt().coerceAtLeast(800)
+            val minH = minOf(620.0, bounds.height / scale - 16.0).toInt().coerceAtLeast(560)
+            window.minimumSize = Dimension(minW, minH)
+            container.playerController.video.onDoubleClick = { toggleFullscreen() }
+            // Preescalfa VLC perquè el primer canal trigui menys a obrir-se.
+            runCatching { container.playerController.video.getOrCreateComponent() }
+        }
+        // F11 i Esc a nivell d'AWT perquè també funcionin quan el focus és al canvas de VLC.
+        DisposableEffect(Unit) {
+            val dispatcher = KeyEventDispatcher { event ->
+                if (event.id != KeyEvent.KEY_PRESSED) return@KeyEventDispatcher false
+                // Les finestres de diàleg (DialogWindow) gestionen els seus propis accents.
+                val source = event.component
+                val sourceWindow = when (source) {
+                    is java.awt.Window -> source
+                    else -> javax.swing.SwingUtilities.getWindowAncestor(source)
+                }
+                if (sourceWindow != null && sourceWindow !== window) return@KeyEventDispatcher false
+                when (event.keyCode) {
+                    KeyEvent.VK_F11 -> { toggleFullscreen(); true }
+                    KeyEvent.VK_ESCAPE -> {
+                        if (isFullscreen) {
+                            applyFullscreen(false)
+                            true
+                        } else if (screen == AppScreen.PLAYER) {
+                            leavePlayer()
+                            true
+                        } else false
+                    }
+                    else -> false
+                }
+            }
+            KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(dispatcher)
+            onDispose {
+                KeyboardFocusManager.getCurrentKeyboardFocusManager().removeKeyEventDispatcher(dispatcher)
+            }
         }
         AsltvTheme {
-            val isFullscreen = windowState.placement == WindowPlacement.Fullscreen
             AppRoot(
                 container = container,
                 screen = screen,
@@ -197,26 +246,36 @@ private fun SideNav(container: AppContainer, current: AppScreen, onNavigate: (Ap
     val engineState by container.engineManager.state.collectAsState()
     val warpState by container.warpTunnelManager.state.collectAsState()
 
+    val logo = remember { loadResourceBitmap("logo.png") }
     Column(
         Modifier.width(215.dp).fillMaxHeight().background(SidebarBg)
             .border(1.dp, DividerColor, RoundedCornerShape(0.dp)).padding(16.dp)
     ) {
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text("ASL", color = AccentGold, fontSize = 28.sp, fontWeight = FontWeight.Black)
-            Text("TV", color = TextPrimary, fontSize = 28.sp, fontWeight = FontWeight.Black)
+        if (logo != null) {
+            Image(
+                bitmap = logo,
+                contentDescription = "ASLTV",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.padding(top = 4.dp, bottom = 2.dp).height(38.dp).width(132.dp)
+            )
+        } else {
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text("ASL", color = AccentGold, fontSize = 28.sp, fontWeight = FontWeight.Black)
+                Text("TV", color = TextPrimary, fontSize = 28.sp, fontWeight = FontWeight.Black)
+            }
         }
         MutedText("Windows · 10/11 x64", fontSize = 11.sp)
         Spacer(Modifier.height(26.dp))
 
         NavItem(
-            symbol = "▤",
+            icon = Icons.Default.Home,
             label = "Canals",
             selected = current == AppScreen.CHANNELS,
             onClick = { onNavigate(AppScreen.CHANNELS) }
         )
         Spacer(Modifier.height(6.dp))
         NavItem(
-            symbol = "⚙",
+            icon = Icons.Default.Settings,
             label = "Paràmetres",
             selected = current == AppScreen.SETTINGS,
             onClick = { onNavigate(AppScreen.SETTINGS) }
@@ -273,12 +332,12 @@ private fun SideNav(container: AppContainer, current: AppScreen, onNavigate: (Ap
             }
         }
         Spacer(Modifier.height(10.dp))
-        MutedText("ASLTV 1.0.0 · AGPL-3.0-or-later", fontSize = 10.sp)
+        MutedText("ASLTV 1.0.1 · AGPL-3.0-or-later", fontSize = 10.sp)
     }
 }
 
 @Composable
-private fun NavItem(symbol: String, label: String, selected: Boolean, onClick: () -> Unit) {
+private fun NavItem(icon: ImageVector, label: String, selected: Boolean, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
             .background(if (selected) SurfaceElevated else Color.Transparent)
@@ -286,7 +345,12 @@ private fun NavItem(symbol: String, label: String, selected: Boolean, onClick: (
             .clickable { onClick() }.padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(symbol, color = if (selected) AccentGold else TextSecondary, fontSize = 17.sp)
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = if (selected) AccentGold else TextSecondary,
+            modifier = Modifier.size(18.dp)
+        )
         Spacer(Modifier.width(10.dp))
         Text(
             label, color = if (selected) AccentGold else TextPrimary,
