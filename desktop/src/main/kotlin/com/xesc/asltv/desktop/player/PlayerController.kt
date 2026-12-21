@@ -157,6 +157,8 @@ class PlayerController(
     private var currentAuxSourceName: String? = null
     private var regularAudioDelay = 0
     private var auxRetryCount = 0
+    private var hlsProxy: HlsTimeShiftProxy? = null
+    private var auxPlaylistNonce = 0L
 
     private var appliedDelaySeconds = 0
     private var activeDelayStep: ActiveDelayStep? = null
@@ -757,21 +759,51 @@ class PlayerController(
         return video.isPlaying
     }
 
-    private fun playAuxAudio(url: String, isYouTube: Boolean, isLive: Boolean) {
+    private fun stopHlsProxy() {
+        val old = hlsProxy
+        hlsProxy = null
+        runCatching { old?.stop() }
+    }
+
+    private fun nextPlaylistNonce(): Long = ++auxPlaylistNonce
+
+    private suspend fun playAuxAudio(url: String, isYouTube: Boolean, isLive: Boolean) {
         val previousDelayJob = delayJob
         previousDelayJob?.cancel()
         delayJob = null
         auxGeneration++
         update { it.copy(delayCountdown = null, isAdjustingDelay = false) }
         currentAuxUrl = url
-        Log.i(TAG, "Reproduint àudio auxiliar amb VLC: $url (youtube=$isYouTube, live=$isLive)")
+        val initialTarget = DelayLimits.clamp(_state.value.audioDelay)
+        val isHls = url.contains(".m3u8", ignoreCase = true)
+        Log.i(TAG, "Reproduint àudio auxiliar: $url (youtube=$isYouTube, live=$isLive, hls=$isHls, retard=$initialTarget)")
         aux.stop()
         aux.setSpeed(1f)
-        val targetDelay = DelayLimits.clamp(_state.value.audioDelay)
-        aux.setMuted(targetDelay > 0)
-        aux.playUrl(url)
+        if (isHls) {
+            // Els directes HLS no mantenen el retard amb pausa a VLC: proxy local amb time-shift.
+            stopHlsProxy()
+            val proxy = HlsTimeShiftProxy(url, initialDelaySeconds = initialTarget.coerceAtLeast(0))
+            hlsProxy = proxy
+            proxy.start()
+            val deadline = now() + 12_000
+            while (now() < deadline) {
+                if (hlsProxy !== proxy) return
+                if (proxy.isReady()) break
+                delay(100)
+            }
+            if (hlsProxy !== proxy || currentAuxType == AuxType.NONE || !_state.value.isAuxActive) return
+            Log.i(TAG, "Proxy HLS a punt (ready=${proxy.isReady()}, historial=${"%.1f".format(proxy.availableHistorySeconds())}s)")
+            val currentTarget = DelayLimits.clamp(_state.value.audioDelay)
+            aux.setMuted(currentTarget > 0)
+            aux.playUrl(proxy.localPlaylistUrl(nextPlaylistNonce()))
+        } else {
+            stopHlsProxy()
+            val currentTarget = DelayLimits.clamp(_state.value.audioDelay)
+            aux.setMuted(currentTarget > 0)
+            aux.playUrl(url)
+        }
         update { it.copy(isAuxLoading = false) }
-        launchDelayTransition(target = targetDelay, previous = previousDelayJob, resetPositive = true)
+        launchDelayTransition(target = DelayLimits.clamp(_state.value.audioDelay), previous = previousDelayJob, resetPositive = true)
     }
 
     private fun saveCurrentAudioProfile() {
@@ -797,6 +829,7 @@ class PlayerController(
             sourceChannelUrl = if (type == AudioSourceType.YOUTUBE) currentAuxChannelUrl else null,
             delaySeconds = DelayLimits.clamp(_state.value.audioDelay)
         )
+        Log.i(TAG, "Guardant àudio del canal '${profile.channelName}': ${profile.sourceName} (${profile.sourceType}) retard=${profile.delaySeconds}s")
         scope.launch { runCatching { settingsRepository.saveAudioProfile(profile) } }
     }
 
@@ -804,6 +837,7 @@ class PlayerController(
         youtubeResolveJob?.cancel(); youtubeResolveJob = null
         cancelPendingAuxStart()
         cancelDelayForAuxStop()
+        stopHlsProxy()
         update { it.copy(isAuxLoading = false) }
         auxRetryCount = 0
         currentAuxType = AuxType.NONE
@@ -819,9 +853,32 @@ class PlayerController(
     }
 
     private fun handleAuxPlaybackError() {
+        if (!_state.value.isAuxActive || currentAuxType == AuxType.NONE) return
         if (currentAuxType == AuxType.YOUTUBE) {
+            Log.e(TAG, "Error d'àudio YouTube (${currentAuxYouTubeId}); reintent")
             retryYouTubeAfterFailure()
-        } else if (currentAuxType == AuxType.EXTERNAL) {
+            return
+        }
+        if (currentAuxType == AuxType.EXTERNAL) {
+            val failedUrl = currentAuxUrl
+            Log.e(TAG, "Error d'àudio de la ràdio externa: $failedUrl")
+            if (failedUrl != null && auxRetryCount < MAX_AUX_RETRIES) {
+                auxRetryCount++
+                Log.i(TAG, "Reintent de ràdio externa $auxRetryCount/$MAX_AUX_RETRIES: $failedUrl")
+                val expectedUrl = failedUrl
+                val expectedGeneration = auxGeneration
+                scope.launch {
+                    delay(1000)
+                    if (_state.value.isAuxActive && currentAuxType == AuxType.EXTERNAL &&
+                        currentAuxUrl == expectedUrl && auxGeneration == expectedGeneration
+                    ) {
+                        // Es recrea el reproductor auxiliar perquè un error de xarxa no el deixi en mal estat.
+                        aux.reset()
+                        playAuxAudio(expectedUrl, isYouTube = false, isLive = false)
+                    }
+                }
+                return
+            }
             update { it.copy(auxError = "No s'ha pogut reproduir la ràdio", isAuxLoading = false) }
             restoreMainAudio()
         }
@@ -868,6 +925,7 @@ class PlayerController(
     private fun restoreMainAudio() {
         cancelPendingAuxStart()
         cancelDelayForAuxStop()
+        stopHlsProxy()
         auxRetryCount = 0
         currentAuxType = AuxType.NONE
         currentAuxYouTubeId = null
@@ -933,6 +991,24 @@ class PlayerController(
     }
 
     private suspend fun applyDelayTarget(target: Int) {
+        val proxy = hlsProxy
+        if (proxy != null && _state.value.isAuxActive) {
+            // Àudio HLS (ràdios HLS / YouTube): el retard positiu es fa amb el proxy time-shift;
+            // el negatiu continua sent pausar el vídeo.
+            val plan = planDelayChange(appliedDelaySeconds, target)
+            if (plan.isEmpty) {
+                update { it.copy(appliedDelaySeconds = appliedDelaySeconds) }
+                return
+            }
+            Log.i(TAG, "Retard HLS: aplicat=${appliedDelaySeconds}s objectiu=${target}s (proxy=${proxy.currentDelay()}s)")
+            if (plan.videoCatchUpSeconds > 0) runDelayStep(true, false, plan.videoCatchUpSeconds)
+            if (plan.audioCatchUpSeconds > 0) applyHlsProxyDelay(proxy, target)
+            if (plan.audioPauseSeconds > 0) applyHlsProxyDelay(proxy, target)
+            if (plan.videoPauseSeconds > 0) runDelayStep(true, true, plan.videoPauseSeconds)
+            appliedDelaySeconds = if (target >= 0) proxy.currentDelay() else target
+            update { it.copy(appliedDelaySeconds = appliedDelaySeconds) }
+            return
+        }
         val plan = planDelayChange(appliedDelaySeconds, target)
         if (plan.isEmpty) {
             update { it.copy(appliedDelaySeconds = appliedDelaySeconds) }
@@ -944,6 +1020,55 @@ class PlayerController(
         if (plan.audioPauseSeconds > 0) runDelayStep(false, true, plan.audioPauseSeconds)
         if (plan.videoPauseSeconds > 0) runDelayStep(true, true, plan.videoPauseSeconds)
         update { it.copy(appliedDelaySeconds = appliedDelaySeconds) }
+    }
+
+    /**
+     * Aplica un retard positiu a l'àudio HLS canviant el time-shift del proxy local i
+     * recarregant la playlist local a VLC. Si encara no hi ha prou historial, espera
+     * mostrant el compte enrere.
+     */
+    private suspend fun applyHlsProxyDelay(proxy: HlsTimeShiftProxy, target: Int) {
+        val epoch = delayEpoch
+        val proxyTarget = target.coerceAtLeast(0)
+        if (proxyTarget == 0 && proxy.currentDelay() == 0) {
+            if (_state.value.isAuxActive) aux.setMuted(false)
+            return
+        }
+        update { it.copy(isAdjustingDelay = true) }
+        try {
+            var ok = withContext(Dispatchers.IO) { proxy.prepareDelay(proxyTarget) }
+            if (!ok && proxyTarget > 0) {
+                val needed = proxyTarget + 13.0
+                val deadline = now() + proxyTarget * 1000L + 30_000
+                while (now() < deadline && epoch == delayEpoch) {
+                    val avail = proxy.availableHistorySeconds()
+                    if (avail >= needed) break
+                    val remaining = kotlin.math.ceil(needed - avail).toInt().coerceIn(1, 600)
+                    update { it.copy(delayCountdown = remaining) }
+                    delay(500)
+                }
+                if (epoch != delayEpoch) return
+                update { it.copy(delayCountdown = null) }
+                ok = withContext(Dispatchers.IO) { proxy.prepareDelay(proxyTarget) }
+            }
+            if (epoch != delayEpoch) return
+            var effective = proxyTarget
+            if (proxyTarget > 0 && !ok) {
+                effective = kotlin.math.floor(proxy.availableHistorySeconds() - 13.0).toInt().coerceIn(0, proxyTarget)
+                Log.w(TAG, "Historial insuficient per ${proxyTarget}s; s'aplica ${effective}s")
+                update { it.copy(audioDelay = effective) }
+            }
+            proxy.setDelay(effective)
+            if (_state.value.isAuxActive && currentAuxType != AuxType.NONE && hlsProxy === proxy) {
+                aux.setSpeed(1f)
+                aux.setMuted(false)
+                // URL amb nonce nou perquè VLC recarregui la playlist local des del punt endarrerit.
+                aux.playUrl(proxy.localPlaylistUrl(nextPlaylistNonce()))
+                Log.i(TAG, "Retard HLS aplicat: ${effective}s (playlist local recarregada)")
+            }
+        } finally {
+            if (epoch == delayEpoch) update { it.copy(delayCountdown = null, isAdjustingDelay = false) }
+        }
     }
 
     private suspend fun runDelayStep(isVideo: Boolean, addDelay: Boolean, seconds: Int) {
@@ -966,6 +1091,11 @@ class PlayerController(
         val startedAtMs = now()
         val step = ActiveDelayStep(isVideo, addDelay, seconds, startApplied, startedAtMs, epoch, auxGeneration)
         activeDelayStep = step
+        Log.i(
+            TAG,
+            "Retard pas: ${if (isVideo) "vídeo" else "àudio"} " +
+                (if (addDelay) "pausa +${seconds}s" else "recuperació ${seconds}s a 2x")
+        )
         try {
             if (addDelay) {
                 if (!isVideo && !handle.isPlaying) {

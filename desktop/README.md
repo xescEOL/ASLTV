@@ -22,7 +22,11 @@ aplicació.
 - **Àudio auxiliar:** ràdios externes (`audiovideo: true`) i directes de
   YouTube (NewPipe Extractor) integrats a la columna dreta del reproductor
   (sense popups), amb retard de **-40 a 180 s** i memòria per canal (i per
-  font de YouTube).
+  font de YouTube). Els errors de xarxa a les ràdios es reintenten
+  automàticament. Els directes HLS (ràdios HLS i YouTube) passen per un
+  **proxy local amb time-shift** perquè el retard positiu es mantingui encara
+  que VLC, en reprendre, tornaria al directe; el retard negatiu fa una pausa
+  del vídeo i la recuperació es fa a 2x.
 - **EPG XMLTV:** fitxers `.xml` i `.xml.gz`, programa actual i següent a la
   llista de canals i al reproductor, amb `epghora`, redirecció ES2→ES1 i SQLite.
 - **Motor AceStream integrat:** detecta un motor extern a `127.0.0.1:6878` o
@@ -127,7 +131,7 @@ s'executa si `desktop/runtime/vlc/libvlc.dll` existeix.
   binaris `outpace.exe`, `wireproxy.exe` i VLC portable dins
   `app\resources\bin` i `app\resources\vlc`.
 - `packageMsi` / `packageExe` generen l'instal·lador amb tot inclòs
-  (`build\compose\binaries\main\msi\ASLTV-1.0.1.msi`) i requereixen WiX
+  (`build\compose\binaries\main\msi\ASLTV-1.0.2.msi`) i requereixen WiX
   Toolset (el plugin de Compose el descarrega sol).
 
 Si empaquetes sense haver executat abans `scripts\fetch-binaries.ps1`, pots

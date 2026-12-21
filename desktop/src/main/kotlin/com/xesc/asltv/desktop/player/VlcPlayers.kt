@@ -222,6 +222,8 @@ class AuxEngine(
     private var factory: MediaPlayerFactory? = null
     private var player: MediaPlayer? = null
 
+    @Volatile private var currentUrl: String? = null
+
     private fun ensurePlayer(): MediaPlayer? {
         player?.let { return it }
         if (!VlcRuntime.ensureAvailable()) return null
@@ -229,7 +231,16 @@ class AuxEngine(
             val f = MediaPlayerFactory(*VlcRuntime.factoryArgs(listOf("--no-video")))
             val p = f.mediaPlayers().newMediaPlayer()
             p.events().addMediaPlayerEventListener(object : MediaPlayerEventAdapter() {
-                override fun error(mediaPlayer: MediaPlayer) { onPlaybackError("Error de reproducció de l'àudio") }
+                override fun playing(mediaPlayer: MediaPlayer) {
+                    Log.i("AuxVLC", "Àudio reproduint-se: ${currentUrl?.take(120)}")
+                }
+                override fun error(mediaPlayer: MediaPlayer) {
+                    Log.e("AuxVLC", "VLC error amb l'àudio: ${currentUrl?.take(160)}")
+                    onPlaybackError("Error de reproducció de l'àudio")
+                }
+                override fun stopped(mediaPlayer: MediaPlayer) {
+                    Log.d("AuxVLC", "Àudio aturat")
+                }
             })
             factory = f
             player = p
@@ -241,12 +252,20 @@ class AuxEngine(
     }
 
     override fun playUrl(url: String) {
+        currentUrl = url
         val p = ensurePlayer() ?: return
+        Log.i("AuxVLC", "Obrint àudio: ${url.take(160)}")
         runCatching { p.media().play(url) }
-            .onFailure { onPlaybackError("No s'ha pogut obrir l'àudio: ${it.message}") }
+            .onFailure {
+                Log.e("AuxVLC", "No s'ha pogut obrir l'àudio: ${it.message}")
+                onPlaybackError("No s'ha pogut obrir l'àudio: ${it.message}")
+            }
     }
 
-    override fun stop() { runCatching { player?.controls()?.stop() } }
+    override fun stop() {
+        runCatching { player?.controls()?.stop() }
+    }
+
     override fun setPaused(paused: Boolean) { runCatching { player?.controls()?.setPause(paused) } }
     override fun setSpeed(speed: Float) { runCatching { player?.controls()?.setRate(speed) } }
     override fun setMuted(muted: Boolean) { runCatching { player?.audio()?.setMute(muted) } }
@@ -254,10 +273,17 @@ class AuxEngine(
     override val isPlaying: Boolean
         get() = runCatching { player?.status()?.isPlaying == true }.getOrDefault(false)
 
-    fun release() {
+    fun timeMs(): Long = runCatching { player?.status()?.time() ?: -1L }.getOrDefault(-1L)
+
+    /** Allibera el reproductor per tornar-lo a crear net (p. ex. després d'un error de xarxa). */
+    fun reset() {
+        currentUrl = null
+        runCatching { player?.controls()?.stop() }
         runCatching { player?.release() }
         runCatching { factory?.release() }
         player = null
         factory = null
     }
+
+    fun release() = reset()
 }

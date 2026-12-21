@@ -57,7 +57,7 @@ class AppContainer {
     @Volatile private var closed = false
 
     fun start() {
-        Log.i("App", "ASLTV Windows 1.0.1 iniciant-se (dades: ${com.xesc.asltv.desktop.data.AppPaths.dataDir})")
+        Log.i("App", "ASLTV Windows 1.0.2 iniciant-se (dades: ${com.xesc.asltv.desktop.data.AppPaths.dataDir})")
         // 1. Túnel WARP automàtic (si està activat) i motor a punt.
         warpTunnelManager.startIfEnabled()
         engineManager.warmUp()

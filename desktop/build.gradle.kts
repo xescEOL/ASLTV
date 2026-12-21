@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "com.xesc.asltv"
-version = "1.0.1"
+version = "1.0.2"
 
 kotlin {
     jvmToolchain(21)
@@ -61,11 +61,11 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "ASLTV"
-            packageVersion = "1.0.1"
+            packageVersion = "1.0.2"
             description = "ASLTV per a Windows: llistes IPTV, AceStream (Outpace), WARP selectiu i ràdios de YouTube"
             vendor = "xescEOL"
             appResourcesRootDir.set(layout.buildDirectory.dir("app-resources"))
-            modules("java.sql", "java.naming", "jdk.unsupported")
+            modules("java.sql", "java.naming", "jdk.unsupported", "jdk.httpserver")
             windows {
                 iconFile.set(project.file("src/main/resources/icon.ico"))
                 menuGroup = "ASLTV"

@@ -269,7 +269,14 @@ private fun PlayerSidePanel(container: AppContainer, state: PlayerUiState) {
                 }
             }
         }
+        Spacer(Modifier.height(14.dp))
+
+        // ── Retard ───────────────────────────────────────────────────────────
+        SectionTitle("Retard d'àudio i vídeo")
         Spacer(Modifier.height(8.dp))
+        DelayControls(controller, state)
+
+        Spacer(Modifier.height(14.dp))
         Text("SELECCIONAR PISTA D'ÀUDIO", color = TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
         Spacer(Modifier.height(6.dp))
         val visibleOptions = if (state.videoTracks.isNotEmpty()) {
@@ -325,12 +332,7 @@ private fun PlayerSidePanel(container: AppContainer, state: PlayerUiState) {
             }
         }
 
-        Spacer(Modifier.height(16.dp))
-
-        // ── Retard ───────────────────────────────────────────────────────────
-        SectionTitle("Retard d'àudio i vídeo")
-        Spacer(Modifier.height(8.dp))
-        DelayControls(controller, state)
+        Spacer(Modifier.height(14.dp))
 
         // ── Àudio recordat del canal ─────────────────────────────────────────
         state.savedAudioPrompt?.let { profile ->
@@ -443,12 +445,6 @@ private fun DelayControls(controller: PlayerController, state: PlayerUiState) {
                 onClick = { controller.setAudioDelay(0) },
                 modifier = Modifier.fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-            )
-            Spacer(Modifier.height(8.dp))
-            MutedText(
-                "Negatiu: endarrereix el vídeo (pausa). Positiu: endarrereix l'àudio auxiliar. " +
-                        "Per recuperar retard s'accelera a 2x. El valor es guarda per canal.",
-                fontSize = 10.sp
             )
         }
     }
