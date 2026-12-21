@@ -1,0 +1,1010 @@
+package com.xesc.asltv.desktop.player
+
+import com.xesc.asltv.desktop.data.AudioSourceType
+import com.xesc.asltv.desktop.data.ChannelAudioProfile
+import com.xesc.asltv.desktop.data.ChannelRepository
+import com.xesc.asltv.desktop.data.EpgChannelInfo
+import com.xesc.asltv.desktop.data.EpgRepository
+import com.xesc.asltv.desktop.data.Network
+import com.xesc.asltv.desktop.data.SettingsRepository
+import com.xesc.asltv.desktop.data.Station
+import com.xesc.asltv.desktop.data.YouTubeLiveRadio
+import com.xesc.asltv.desktop.data.YouTubeSource
+import com.xesc.asltv.desktop.engine.EngineManager
+import com.xesc.asltv.desktop.util.AceStreamContent
+import com.xesc.asltv.desktop.util.DelayLimits
+import com.xesc.asltv.desktop.util.Log
+import com.xesc.asltv.desktop.util.ManualContent
+import com.xesc.asltv.desktop.util.ManualContentParser
+import com.xesc.asltv.desktop.util.planDelayChange
+import com.xesc.asltv.desktop.youtube.YouTubeRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.Request
+
+data class PlayTarget(
+    val url: String,
+    val name: String,
+    val logo: String? = null,
+    val signalNumber: Int? = null,
+    val channelKey: String,
+    val epgId: String? = null,
+    val epgHora: Int = 0
+)
+
+data class PlaylistChannel(val name: String, val url: String, val logo: String? = null)
+
+sealed interface AudioOption {
+    val label: String
+    data class StopAux(override val label: String = "So del vídeo") : AudioOption
+    data class VideoTrack(val trackId: Int, override val label: String) : AudioOption
+    data class ExternalRadio(val station: Station) : AudioOption {
+        override val label: String get() = station.name
+    }
+    data class YouTubeLive(val radio: YouTubeLiveRadio) : AudioOption {
+        override val label: String get() = radio.name
+    }
+}
+
+data class PlayerUiState(
+    val title: String? = null,
+    val logo: String? = null,
+    val signalNumber: Int? = null,
+    val url: String? = null,
+    val isAudioOnly: Boolean = false,
+    val isLoading: Boolean = false,
+    val isPlaying: Boolean = false,
+    val playbackError: String? = null,
+    val engineLabel: String? = null,
+    val isAuxActive: Boolean = false,
+    val isAuxLoading: Boolean = false,
+    val auxError: String? = null,
+    val activeRadioName: String? = null,
+    val audioDelay: Int = 0,
+    val appliedDelaySeconds: Int = 0,
+    val delayCountdown: Int? = null,
+    val isAdjustingDelay: Boolean = false,
+    val showDelaySelector: Boolean = false,
+    val savedAudioPrompt: ChannelAudioProfile? = null,
+    val youtubeRadios: List<YouTubeLiveRadio> = emptyList(),
+    val isCheckingYouTube: Boolean = false,
+    val showAudioSelector: Boolean = false,
+    val audioOptions: List<AudioOption> = emptyList(),
+    val videoTracks: List<Pair<Int, String>> = emptyList(),
+    val selectedTrackId: Int? = null,
+    val epgInfo: EpgChannelInfo? = null,
+    val playlistChannels: List<PlaylistChannel> = emptyList(),
+    val currentPlaylistIndex: Int = -1
+)
+
+/**
+ * Controlador de reproducció equivalent a PlayerViewModel d'Android.
+ * Gestiona el reproductor de vídeo (libVLC incrustat), l'àudio auxiliar
+ * (ràdios i YouTube), els retards -40..180 s i la memòria per canal.
+ */
+class PlayerController(
+    private val scope: CoroutineScope,
+    private val channelRepository: ChannelRepository,
+    private val epgRepository: EpgRepository,
+    private val settingsRepository: SettingsRepository,
+    private val youtubeRepository: YouTubeRepository,
+    private val engineManager: EngineManager
+) {
+    companion object {
+        private const val TAG = "Player"
+        private const val MAX_AUX_RETRIES = 2
+    }
+
+    private enum class AuxType { NONE, EXTERNAL, YOUTUBE }
+
+    private data class ActiveDelayStep(
+        val isVideo: Boolean,
+        val addsDelay: Boolean,
+        val seconds: Int,
+        val startApplied: Int,
+        val startedAtMs: Long,
+        val epoch: Int,
+        val auxGeneration: Int
+    )
+
+    // Els callbacks es connecten un cop creats els motors (vegeu init).
+    val video: VideoEngine = VideoEngine(
+        onPlaybackError = { message ->
+            _state.update { it.copy(playbackError = message, isLoading = false, isPlaying = false) }
+        },
+        onEnded = { _state.update { it.copy(isPlaying = false) } }
+    )
+    val aux: AuxEngine = AuxEngine(onPlaybackError = { handleAuxPlaybackError() })
+
+    private val _state = MutableStateFlow(PlayerUiState())
+    val state: StateFlow<PlayerUiState> = _state.asStateFlow()
+
+    private var currentChannelKey: String? = null
+    private var currentChannelName: String? = null
+    private var currentChannelUrl: String? = null
+    private var currentEpgId: String? = null
+    private var currentEpgHora: Int = 0
+    private var epgJob: Job? = null
+
+    private var lastUrl: String? = null
+    private var openGeneration = 0
+    private var watchdogJob: Job? = null
+    private var playbackPollerJob: Job? = null
+    private var audioTracksJob: Job? = null
+    private var delayJob: Job? = null
+    private var pendingAuxStartJob: Job? = null
+    private var auxStartPending = false
+    private var youtubeCheckJob: Job? = null
+    private var youtubeResolveJob: Job? = null
+    private var youtubeCheckGeneration = 0
+    private var audioSelectionGeneration = 0
+
+    private var currentAuxType = AuxType.NONE
+    private var currentAuxUrl: String? = null
+    private var currentAuxYouTubeId: String? = null
+    private var currentAuxVideoUrl: String? = null
+    private var currentAuxChannelUrl: String? = null
+    private var currentAuxSourceName: String? = null
+    private var regularAudioDelay = 0
+    private var auxRetryCount = 0
+
+    private var appliedDelaySeconds = 0
+    private var activeDelayStep: ActiveDelayStep? = null
+    private var delayEpoch = 0
+    private var auxGeneration = 0
+    private var defaultTrackId: Int? = null
+
+    private fun now() = System.currentTimeMillis()
+    private fun update(transform: (PlayerUiState) -> PlayerUiState) = _state.update(transform)
+
+    // ── Obertura de contingut ────────────────────────────────────────────────
+
+    fun open(target: PlayTarget) {
+        val generation = ++openGeneration
+        currentChannelKey = target.channelKey
+        currentChannelName = target.name
+        currentChannelUrl = target.url
+        currentEpgId = target.epgId
+        currentEpgHora = target.epgHora
+        update {
+            it.copy(
+                title = target.name,
+                logo = target.logo,
+                signalNumber = target.signalNumber,
+                savedAudioPrompt = null,
+                epgInfo = null,
+                showAudioSelector = false,
+                showDelaySelector = false,
+                playlistChannels = emptyList(),
+                currentPlaylistIndex = -1
+            )
+        }
+        startEpgTicker(generation)
+        scope.launch {
+            val saved = runCatching { settingsRepository.getAudioProfile(target.channelKey) }.getOrNull()
+            if (generation == openGeneration && currentChannelKey == target.channelKey &&
+                saved != null && !_state.value.isAuxActive
+            ) {
+                update { it.copy(savedAudioPrompt = saved) }
+            }
+        }
+        playContent(target.url)
+    }
+
+    fun openManual(raw: String): ManualContent {
+        val parsed = ManualContentParser.parse(raw)
+        when (parsed) {
+            is ManualContent.AceStream -> open(
+                PlayTarget(
+                    url = "acestream://${parsed.id}",
+                    name = "AceStream ${parsed.id.take(8)}",
+                    channelKey = "manual:ace:${parsed.id}",
+                    signalNumber = null
+                )
+            )
+            is ManualContent.Iptv -> open(
+                PlayTarget(
+                    url = parsed.url,
+                    name = "Contingut manual",
+                    channelKey = "manual:url:${parsed.url}"
+                )
+            )
+            is ManualContent.Invalid -> Unit
+        }
+        return parsed
+    }
+
+    fun close() {
+        openGeneration++
+        epgJob?.cancel(); epgJob = null
+        stopAuxAudio()
+        resetDelayState()
+        update {
+            it.copy(
+                isAuxActive = false, isPlaying = false, isLoading = false, showAudioSelector = false,
+                showDelaySelector = false, savedAudioPrompt = null, playbackError = null, auxError = null,
+                activeRadioName = null, epgInfo = null, playlistChannels = emptyList()
+            )
+        }
+        video.stop()
+        currentChannelKey = null
+        currentChannelName = null
+        currentChannelUrl = null
+        lastUrl = null
+    }
+
+    private fun startEpgTicker(generation: Int) {
+        epgJob?.cancel()
+        val epgId = currentEpgId
+        if (epgId.isNullOrBlank()) return
+        epgJob = scope.launch {
+            while (isActive && generation == openGeneration) {
+                val offset = currentEpgHora
+                val info = withContext(Dispatchers.IO) {
+                    runCatching { epgRepository.getChannelEpgInfo(epgId, offset) }.getOrNull()
+                }
+                if (generation == openGeneration) update { it.copy(epgInfo = info) }
+                delay(30_000)
+            }
+        }
+    }
+
+    private fun playContent(url: String) {
+        val generation = openGeneration
+        scope.launch {
+            update {
+                it.copy(
+                    isLoading = true, playbackError = null, isPlaying = false, engineLabel = null,
+                    playlistChannels = emptyList(), currentPlaylistIndex = -1
+                )
+            }
+            val aceId = AceStreamContent.extractId(url)
+            if (aceId != null) {
+                update { it.copy(isLoading = true) }
+                val result = engineManager.prepare(aceId)
+                if (generation != openGeneration) return@launch
+                result.onSuccess { playback ->
+                    update { it.copy(engineLabel = playback.engineLabel) }
+                    startVideoPlayback(playback.url, null)
+                }.onFailure { error ->
+                    update {
+                        it.copy(
+                            isLoading = false,
+                            playbackError = "No s'ha pogut iniciar el motor AceStream: ${error.message}"
+                        )
+                    }
+                }
+                return@launch
+            }
+
+            val lower = url.lowercase()
+            val knownStream = lower.contains("streamtheworld") || lower.contains("icecast") ||
+                    lower.contains("127.0.0.1") || lower.contains("/ace/getstream") ||
+                    lower.contains("/streams/ace/") || !(lower.startsWith("http://") || lower.startsWith("https://"))
+            if (knownStream) {
+                startVideoPlayback(url, null)
+                return@launch
+            }
+
+            try {
+                val probe = withContext(Dispatchers.IO) {
+                    val response = Network.http.newCall(Request.Builder().url(url).header("User-Agent", "ASLTV").build()).execute()
+                    response.use { r ->
+                        val resolvedUrl = r.request.url.toString()
+                        if (!r.isSuccessful) return@withContext Triple(resolvedUrl, r.header("Content-Type") ?: "", "HTTP ${r.code}")
+                        val contentType = r.header("Content-Type") ?: ""
+                        val isM3U = contentType.contains("mpegurl", ignoreCase = true) || resolvedUrl.contains(".m3u")
+                        val body = if (isM3U) r.body?.string().orEmpty() else ""
+                        Triple(resolvedUrl, contentType, body)
+                    }
+                }
+                if (generation != openGeneration) return@launch
+                val (resolvedUrl, contentType, bodyOrError) = probe
+                if (bodyOrError.startsWith("HTTP ")) {
+                    update { it.copy(isLoading = false, playbackError = "Error HTTP: ${bodyOrError.removePrefix("HTTP ")}") }
+                    return@launch
+                }
+                val isM3U = contentType.contains("mpegurl", ignoreCase = true) || resolvedUrl.contains(".m3u")
+                if (isM3U && bodyOrError.contains("#EXTINF") && !bodyOrError.contains("#EXT-X-TARGETDURATION")) {
+                    val channels = parseIptvPlaylist(bodyOrError)
+                    update { it.copy(playlistChannels = channels, currentPlaylistIndex = -1) }
+                    if (channels.isNotEmpty()) selectPlaylistChannel(0)
+                    else update { it.copy(isLoading = false, playbackError = "La llista IPTV és buida") }
+                } else {
+                    startVideoPlayback(resolvedUrl, contentType)
+                }
+            } catch (e: Exception) {
+                if (generation == openGeneration) {
+                    update { it.copy(isLoading = false, playbackError = "Error: ${e.message}") }
+                }
+            }
+        }
+    }
+
+    private fun parseIptvPlaylist(content: String): List<PlaylistChannel> {
+        val channels = mutableListOf<PlaylistChannel>()
+        var currentName = ""
+        var currentLogo: String? = null
+        content.lines().forEach { line ->
+            val trimmed = line.trim()
+            if (trimmed.startsWith("#EXTINF:")) {
+                currentName = trimmed.substringAfter(",", "").trim().ifEmpty { "Canal sense nom" }
+                currentLogo = if (trimmed.contains("tvg-logo=\"")) trimmed.substringAfter("tvg-logo=\"").substringBefore("\"") else null
+            } else if (trimmed.startsWith("http")) {
+                channels.add(PlaylistChannel(currentName, trimmed, currentLogo))
+                currentName = ""
+                currentLogo = null
+            }
+        }
+        return channels.distinctBy { it.url }
+    }
+
+    fun selectPlaylistChannel(index: Int) {
+        val channel = _state.value.playlistChannels.getOrNull(index) ?: return
+        update { it.copy(currentPlaylistIndex = index) }
+        stopAuxAudio()
+        update { it.copy(isAuxActive = false, activeRadioName = null, auxError = null) }
+        resetDelayState()
+        startVideoPlayback(channel.url, null)
+    }
+
+    private fun startVideoPlayback(url: String, contentType: String?) {
+        val lower = url.lowercase()
+        val isHls = lower.contains(".m3u8") || contentType?.contains("mpegurl") == true
+        val isAce = lower.contains("/ace/getstream") || lower.contains("/streams/ace/")
+        val isRadio = !isHls && !isAce && (contentType?.startsWith("audio/") == true ||
+                listOf(".mp3", ".aac", "stream", "audio", "radio").any { lower.contains(it) })
+
+        lastUrl = url
+        watchdogJob?.cancel(); playbackPollerJob?.cancel(); audioTracksJob?.cancel()
+        defaultTrackId = null
+        update {
+            it.copy(
+                url = url, isAudioOnly = isRadio, isLoading = true, isPlaying = false, playbackError = null,
+                videoTracks = emptyList(), selectedTrackId = null, showAudioSelector = false
+            )
+        }
+        if (video.getOrCreateComponent() == null) {
+            update {
+                it.copy(
+                    isLoading = false,
+                    playbackError = "No s'ha trobat VLC (libvlc). Executa desktop/scripts/fetch-binaries.ps1 o instal·la VLC."
+                )
+            }
+            return
+        }
+        video.playUrl(url)
+        if (isRadio) video.setMuted(false)
+
+        val generation = openGeneration
+        watchdogJob = scope.launch {
+            val deadline = now() + 45_000
+            while (isActive && generation == openGeneration && now() < deadline) {
+                if (video.isPlaying) {
+                    update { it.copy(isLoading = false, isPlaying = true) }
+                    break
+                }
+                if (_state.value.playbackError != null) break
+                delay(300)
+            }
+            if (isActive && generation == openGeneration && !video.isPlaying && _state.value.playbackError == null && _state.value.isLoading) {
+                update { it.copy(isLoading = false, playbackError = "Temps d'espera exhaurit obrint el canal") }
+            }
+        }
+        playbackPollerJob = scope.launch {
+            while (isActive && generation == openGeneration) {
+                delay(1000)
+                val playing = video.isPlaying
+                if (_state.value.isPlaying != playing) update { it.copy(isPlaying = playing) }
+            }
+        }
+        audioTracksJob = scope.launch {
+            repeat(20) {
+                delay(1500)
+                if (generation != openGeneration) return@launch
+                val tracks = video.audioTracks()
+                if (tracks.isNotEmpty()) {
+                    if (defaultTrackId == null) defaultTrackId = tracks.first().first
+                    if (_state.value.videoTracks != tracks) {
+                        update { it.copy(videoTracks = tracks, selectedTrackId = defaultTrackId) }
+                        rebuildAudioOptions()
+                    }
+                    return@launch
+                }
+            }
+        }
+    }
+
+    // ── Selector d'àudio ─────────────────────────────────────────────────────
+
+    private fun externalRadios(): List<Station> =
+        channelRepository.activeList.value?.groups?.flatMap { it.stations }?.filter { it.audiovideo } ?: emptyList()
+
+    private fun rebuildAudioOptions() {
+        val current = _state.value
+        val options = buildList {
+            add(AudioOption.StopAux())
+            current.videoTracks.forEach { (id, label) -> add(AudioOption.VideoTrack(id, label)) }
+            externalRadios().forEach { add(AudioOption.ExternalRadio(it)) }
+            current.youtubeRadios.forEach { add(AudioOption.YouTubeLive(it)) }
+        }
+        update { it.copy(audioOptions = options) }
+    }
+
+    fun toggleAudioSelector(show: Boolean) {
+        update { it.copy(showAudioSelector = show) }
+        if (show) {
+            rebuildAudioOptions()
+            refreshYouTubeRadios()
+        } else {
+            cancelYouTubeCheck()
+        }
+    }
+
+    fun refreshYouTubeRadios() {
+        youtubeCheckJob?.cancel()
+        val generation = ++youtubeCheckGeneration
+        youtubeCheckJob = scope.launch {
+            val sources = channelRepository.activeList.value?.youtubeRadios.orEmpty().filter { it.isUsable }
+            if (sources.isEmpty()) {
+                if (generation == youtubeCheckGeneration) {
+                    update { it.copy(youtubeRadios = emptyList(), isCheckingYouTube = false) }
+                    rebuildAudioOptions()
+                }
+                return@launch
+            }
+            update { it.copy(isCheckingYouTube = true) }
+            try {
+                val results = youtubeRepository.findLiveSources(sources)
+                if (generation != youtubeCheckGeneration) return@launch
+                update { it.copy(youtubeRadios = results, isCheckingYouTube = false) }
+                rebuildAudioOptions()
+                Log.i(TAG, "YouTube: ${results.size}/${sources.size} canals en directe")
+            } catch (e: Exception) {
+                if (generation == youtubeCheckGeneration) {
+                    update { it.copy(isCheckingYouTube = false) }
+                    rebuildAudioOptions()
+                }
+            }
+        }
+    }
+
+    fun cancelYouTubeCheck() {
+        youtubeCheckGeneration++
+        youtubeCheckJob?.cancel()
+        youtubeCheckJob = null
+        update { it.copy(isCheckingYouTube = false) }
+    }
+
+    fun selectAudioOption(option: AudioOption) {
+        val selectionGeneration = ++audioSelectionGeneration
+        when (option) {
+            is AudioOption.StopAux -> switchToVideoAudio(defaultTrackId)
+            is AudioOption.VideoTrack -> switchToVideoAudio(option.trackId)
+            is AudioOption.ExternalRadio -> {
+                val station = option.station
+                if (_state.value.isAuxActive && currentAuxType == AuxType.EXTERNAL && currentAuxUrl == station.url) {
+                    update { it.copy(showDelaySelector = true, showAudioSelector = false) }
+                    return
+                }
+                startExternalRadio(station.url, station.name, regularAudioDelay, showDelaySelector = true, saveProfile = true)
+            }
+            is AudioOption.YouTubeLive -> {
+                val radio = option.radio
+                if (_state.value.isAuxActive && currentAuxType == AuxType.YOUTUBE && currentAuxYouTubeId == radio.sourceId) {
+                    update { it.copy(showDelaySelector = true, showAudioSelector = false) }
+                    return
+                }
+                scope.launch {
+                    val savedDelay = runCatching { settingsRepository.getYouTubeDelay(radio.sourceId) }.getOrDefault(0)
+                    if (selectionGeneration != audioSelectionGeneration) return@launch
+                    startYouTubeRadio(
+                        sourceId = radio.sourceId,
+                        sourceName = radio.name,
+                        channelUrl = radio.channelUrl,
+                        videoUrl = radio.videoUrl,
+                        delaySeconds = savedDelay,
+                        showDelaySelector = true,
+                        saveProfile = true
+                    )
+                }
+            }
+        }
+    }
+
+    private fun switchToVideoAudio(trackId: Int?) {
+        stopAuxAudio()
+        update {
+            it.copy(
+                auxError = null, isAuxActive = false, showDelaySelector = false,
+                activeRadioName = null, showAudioSelector = false,
+                selectedTrackId = trackId
+            )
+        }
+        video.setMuted(false)
+        if (trackId != null) video.setAudioTrack(trackId)
+        rebuildAudioOptions()
+    }
+
+    fun dismissSavedAudioPrompt() {
+        update { it.copy(savedAudioPrompt = null) }
+    }
+
+    fun applySavedAudioProfile(profile: ChannelAudioProfile) {
+        update { it.copy(savedAudioPrompt = null) }
+        val generation = ++audioSelectionGeneration
+        when (profile.sourceType) {
+            AudioSourceType.EXTERNAL -> scope.launch {
+                val list = channelRepository.activeList.value
+                if (generation != audioSelectionGeneration || profile.channelKey != currentChannelKey) return@launch
+                if (list == null) {
+                    update { it.copy(auxError = "No s'ha pogut carregar la llista de canals") }
+                    return@launch
+                }
+                val external = list.groups.flatMap { it.stations }.filter { it.audiovideo }
+                val station = external.firstOrNull { it.url == profile.sourceId }
+                    ?: external.firstOrNull { it.name.trim().equals(profile.sourceName.trim(), ignoreCase = true) }
+                if (station == null) {
+                    update { it.copy(auxError = "La ràdio guardada ja no està disponible") }
+                    return@launch
+                }
+                startExternalRadio(station.url, station.name, profile.delaySeconds, showDelaySelector = false, saveProfile = false)
+            }
+            AudioSourceType.YOUTUBE -> scope.launch {
+                update { it.copy(isAuxLoading = true, auxError = null) }
+                val source = YouTubeSource(
+                    id = profile.sourceId, name = profile.sourceName, channelUrl = profile.sourceChannelUrl,
+                    enabled = true, type = "youtube_live", audioOnly = true
+                )
+                val live = runCatching { youtubeRepository.findLive(source) }.getOrNull()
+                if (generation != audioSelectionGeneration || profile.channelKey != currentChannelKey) {
+                    update { it.copy(isAuxLoading = false) }
+                    return@launch
+                }
+                if (live == null) {
+                    update { it.copy(isAuxLoading = false, auxError = "El directe guardat de YouTube ja no està actiu") }
+                    return@launch
+                }
+                update { it.copy(isAuxLoading = false) }
+                startYouTubeRadio(
+                    sourceId = live.sourceId, sourceName = live.name, channelUrl = live.channelUrl,
+                    videoUrl = live.videoUrl, delaySeconds = profile.delaySeconds,
+                    showDelaySelector = false, saveProfile = false
+                )
+            }
+        }
+    }
+
+    private fun startExternalRadio(
+        stationUrl: String,
+        stationName: String,
+        delaySeconds: Int,
+        showDelaySelector: Boolean,
+        saveProfile: Boolean
+    ) {
+        stopAuxAudio()
+        update { it.copy(auxError = null) }
+        currentAuxType = AuxType.EXTERNAL
+        currentAuxYouTubeId = null
+        currentAuxVideoUrl = null
+        currentAuxChannelUrl = null
+        currentAuxUrl = stationUrl
+        currentAuxSourceName = stationName
+        val delay = DelayLimits.clamp(delaySeconds)
+        regularAudioDelay = delay
+        update {
+            it.copy(
+                activeRadioName = stationName, audioDelay = delay, isAuxActive = true,
+                showDelaySelector = showDelaySelector, showAudioSelector = false
+            )
+        }
+        video.setMuted(true)
+        queueAuxStart(url = stationUrl, isYouTube = false, isLive = false)
+        if (saveProfile) saveCurrentAudioProfile()
+        rebuildAudioOptions()
+    }
+
+    private fun startYouTubeRadio(
+        sourceId: String,
+        sourceName: String,
+        channelUrl: String,
+        videoUrl: String?,
+        delaySeconds: Int,
+        showDelaySelector: Boolean,
+        saveProfile: Boolean
+    ) {
+        stopAuxAudio()
+        update { it.copy(auxError = null) }
+        currentAuxType = AuxType.YOUTUBE
+        currentAuxYouTubeId = sourceId
+        currentAuxVideoUrl = videoUrl
+        currentAuxChannelUrl = channelUrl
+        currentAuxUrl = null
+        currentAuxSourceName = sourceName
+        val delay = DelayLimits.clamp(delaySeconds)
+        update {
+            it.copy(
+                activeRadioName = sourceName, audioDelay = delay, isAuxActive = true,
+                showDelaySelector = showDelaySelector, showAudioSelector = false, isAuxLoading = true
+            )
+        }
+        video.setMuted(true)
+        scope.launch { runCatching { settingsRepository.setYouTubeDelay(sourceId, delay) } }
+        if (saveProfile) saveCurrentAudioProfile()
+
+        youtubeResolveJob?.cancel()
+        youtubeResolveJob = scope.launch {
+            try {
+                val stream = youtubeRepository.resolveAudioForSource(channelUrl, videoUrl)
+                if (currentAuxType != AuxType.YOUTUBE || currentAuxYouTubeId != sourceId || !_state.value.isAuxActive) return@launch
+                currentAuxUrl = stream.url
+                currentAuxVideoUrl = stream.videoUrl ?: videoUrl
+                queueAuxStart(url = stream.url, isYouTube = true, isLive = stream.isLive)
+            } catch (e: Exception) {
+                if (currentAuxType == AuxType.YOUTUBE && currentAuxYouTubeId == sourceId) {
+                    Log.e(TAG, "No s'ha pogut obrir el directe de YouTube: ${e.message}")
+                    failYouTube("No s'ha pogut obrir el directe de YouTube")
+                }
+            }
+        }
+    }
+
+    private fun queueAuxStart(url: String, isYouTube: Boolean, isLive: Boolean) {
+        pendingAuxStartJob?.cancel()
+        auxStartPending = true
+        update { it.copy(isAuxLoading = true) }
+        pendingAuxStartJob = scope.launch {
+            val videoReady = awaitMainVideoPlaying()
+            if (!videoReady) {
+                auxStartPending = false
+                update { it.copy(isAuxLoading = false) }
+                return@launch
+            }
+            if (!_state.value.isAuxActive || currentAuxType == AuxType.NONE || currentAuxUrl != url) {
+                auxStartPending = false
+                return@launch
+            }
+            auxStartPending = false
+            playAuxAudio(url, isYouTube, isLive)
+        }
+    }
+
+    private fun cancelPendingAuxStart() {
+        pendingAuxStartJob?.cancel()
+        pendingAuxStartJob = null
+        auxStartPending = false
+    }
+
+    private suspend fun awaitMainVideoPlaying(): Boolean {
+        if (_state.value.isAudioOnly) return true
+        val deadline = now() + 60_000
+        while (now() < deadline) {
+            if (_state.value.isAudioOnly) return true
+            if (video.isPlaying) {
+                delay(300)
+                return true
+            }
+            if (_state.value.playbackError != null) return false
+            delay(100)
+        }
+        return video.isPlaying
+    }
+
+    private fun playAuxAudio(url: String, isYouTube: Boolean, isLive: Boolean) {
+        val previousDelayJob = delayJob
+        previousDelayJob?.cancel()
+        delayJob = null
+        auxGeneration++
+        update { it.copy(delayCountdown = null, isAdjustingDelay = false) }
+        currentAuxUrl = url
+        aux.stop()
+        aux.setSpeed(1f)
+        val targetDelay = DelayLimits.clamp(_state.value.audioDelay)
+        aux.setMuted(targetDelay > 0)
+        aux.playUrl(url)
+        update { it.copy(isAuxLoading = false) }
+        launchDelayTransition(target = targetDelay, previous = previousDelayJob, resetPositive = true)
+    }
+
+    private fun saveCurrentAudioProfile() {
+        val channelKey = currentChannelKey ?: return
+        val channelName = currentChannelName ?: return
+        val type = when (currentAuxType) {
+            AuxType.EXTERNAL -> AudioSourceType.EXTERNAL
+            AuxType.YOUTUBE -> AudioSourceType.YOUTUBE
+            AuxType.NONE -> return
+        }
+        val sourceId = when (type) {
+            AudioSourceType.EXTERNAL -> currentAuxUrl
+            AudioSourceType.YOUTUBE -> currentAuxYouTubeId
+        }
+        val sourceName = currentAuxSourceName ?: return
+        if (sourceId.isNullOrBlank()) return
+        val profile = ChannelAudioProfile(
+            channelKey = channelKey,
+            channelName = channelName,
+            sourceType = type,
+            sourceId = sourceId,
+            sourceName = sourceName,
+            sourceChannelUrl = if (type == AudioSourceType.YOUTUBE) currentAuxChannelUrl else null,
+            delaySeconds = DelayLimits.clamp(_state.value.audioDelay)
+        )
+        scope.launch { runCatching { settingsRepository.saveAudioProfile(profile) } }
+    }
+
+    private fun stopAuxAudio() {
+        youtubeResolveJob?.cancel(); youtubeResolveJob = null
+        cancelPendingAuxStart()
+        cancelDelayForAuxStop()
+        update { it.copy(isAuxLoading = false) }
+        auxRetryCount = 0
+        currentAuxType = AuxType.NONE
+        currentAuxYouTubeId = null
+        currentAuxVideoUrl = null
+        currentAuxChannelUrl = null
+        currentAuxSourceName = null
+        currentAuxUrl = null
+        update { it.copy(activeRadioName = null) }
+        aux.setSpeed(1f)
+        aux.setMuted(false)
+        aux.stop()
+    }
+
+    private fun handleAuxPlaybackError() {
+        if (currentAuxType == AuxType.YOUTUBE) {
+            retryYouTubeAfterFailure()
+        } else if (currentAuxType == AuxType.EXTERNAL) {
+            update { it.copy(auxError = "No s'ha pogut reproduir la ràdio", isAuxLoading = false) }
+            restoreMainAudio()
+        }
+    }
+
+    private fun retryYouTubeAfterFailure() {
+        if (currentAuxType != AuxType.YOUTUBE) return
+        val sourceId = currentAuxYouTubeId
+        val channelUrl = currentAuxChannelUrl
+        val videoUrl = currentAuxVideoUrl
+        if (sourceId.isNullOrBlank() || channelUrl.isNullOrBlank()) {
+            failYouTube("No s'ha pogut recuperar el directe de YouTube")
+            return
+        }
+        if (auxRetryCount >= MAX_AUX_RETRIES) {
+            failYouTube("No s'ha pogut recuperar el directe de YouTube")
+            return
+        }
+        auxRetryCount++
+        Log.i(TAG, "Reintent de YouTube $auxRetryCount/$MAX_AUX_RETRIES")
+        update { it.copy(isAuxLoading = true, auxError = null) }
+        youtubeResolveJob?.cancel()
+        youtubeResolveJob = scope.launch {
+            try {
+                val stream = youtubeRepository.resolveAudioForSource(channelUrl, videoUrl)
+                if (currentAuxType != AuxType.YOUTUBE || currentAuxYouTubeId != sourceId || !_state.value.isAuxActive) return@launch
+                currentAuxUrl = stream.url
+                currentAuxVideoUrl = stream.videoUrl ?: videoUrl
+                queueAuxStart(url = stream.url, isYouTube = true, isLive = stream.isLive)
+            } catch (e: Exception) {
+                if (currentAuxType == AuxType.YOUTUBE && currentAuxYouTubeId == sourceId) {
+                    failYouTube("No s'ha pogut recuperar el directe de YouTube")
+                }
+            }
+        }
+    }
+
+    private fun failYouTube(message: String) {
+        Log.e(TAG, message)
+        update { it.copy(auxError = message) }
+        restoreMainAudio()
+    }
+
+    private fun restoreMainAudio() {
+        cancelPendingAuxStart()
+        cancelDelayForAuxStop()
+        auxRetryCount = 0
+        currentAuxType = AuxType.NONE
+        currentAuxYouTubeId = null
+        currentAuxVideoUrl = null
+        currentAuxChannelUrl = null
+        currentAuxSourceName = null
+        currentAuxUrl = null
+        aux.setSpeed(1f)
+        aux.setMuted(false)
+        aux.stop()
+        video.setMuted(false)
+        if (defaultTrackId != null) video.setAudioTrack(defaultTrackId!!)
+        update {
+            it.copy(
+                isAuxLoading = false, isAuxActive = false, showDelaySelector = false,
+                activeRadioName = null, selectedTrackId = defaultTrackId
+            )
+        }
+        rebuildAudioOptions()
+    }
+
+    fun clearAuxError() = update { it.copy(auxError = null) }
+
+    // ── Retards ──────────────────────────────────────────────────────────────
+
+    fun setShowDelaySelector(show: Boolean) = update { it.copy(showDelaySelector = show) }
+
+    fun setAudioDelay(seconds: Int) {
+        val clamped = DelayLimits.clamp(seconds)
+        val current = _state.value
+        if (current.audioDelay == clamped && appliedDelaySeconds == clamped && delayJob?.isActive != true) return
+        update { it.copy(audioDelay = clamped) }
+
+        if (currentAuxType == AuxType.YOUTUBE) {
+            currentAuxYouTubeId?.let { id ->
+                scope.launch { runCatching { settingsRepository.setYouTubeDelay(id, clamped) } }
+            }
+        }
+        if (currentAuxType == AuxType.EXTERNAL) regularAudioDelay = clamped
+
+        if (auxStartPending) {
+            if (currentAuxType == AuxType.YOUTUBE || currentAuxType == AuxType.EXTERNAL) saveCurrentAudioProfile()
+            return
+        }
+        if (_state.value.isAuxActive || appliedDelaySeconds != 0 || clamped < 0) {
+            startDelayTransition(clamped)
+        }
+        if (currentAuxType == AuxType.YOUTUBE || currentAuxType == AuxType.EXTERNAL) saveCurrentAudioProfile()
+    }
+
+    private fun startDelayTransition(target: Int) {
+        val previous = delayJob
+        previous?.cancel()
+        launchDelayTransition(target, previous, resetPositive = false)
+    }
+
+    private fun launchDelayTransition(target: Int, previous: Job?, resetPositive: Boolean) {
+        delayJob = scope.launch {
+            previous?.join()
+            if (resetPositive && appliedDelaySeconds > 0) appliedDelaySeconds = 0
+            applyDelayTarget(DelayLimits.clamp(target))
+        }
+    }
+
+    private suspend fun applyDelayTarget(target: Int) {
+        val plan = planDelayChange(appliedDelaySeconds, target)
+        if (plan.isEmpty) {
+            update { it.copy(appliedDelaySeconds = appliedDelaySeconds) }
+            return
+        }
+        Log.i(TAG, "Retard: aplicat=${appliedDelaySeconds}s objectiu=${target}s")
+        if (plan.audioCatchUpSeconds > 0) runDelayStep(false, false, plan.audioCatchUpSeconds)
+        if (plan.videoCatchUpSeconds > 0) runDelayStep(true, false, plan.videoCatchUpSeconds)
+        if (plan.audioPauseSeconds > 0) runDelayStep(false, true, plan.audioPauseSeconds)
+        if (plan.videoPauseSeconds > 0) runDelayStep(true, true, plan.videoPauseSeconds)
+        update { it.copy(appliedDelaySeconds = appliedDelaySeconds) }
+    }
+
+    private suspend fun runDelayStep(isVideo: Boolean, addDelay: Boolean, seconds: Int) {
+        if (seconds <= 0) return
+        val epoch = delayEpoch
+        val handle: PlaybackHandle = if (isVideo) video else aux
+        if (!isVideo && !_state.value.isAuxActive) {
+            if (!addDelay) appliedDelaySeconds = 0
+            return
+        }
+        if (isVideo) {
+            var wait = 0
+            while (!video.isPlaying && wait++ < 100 && epoch == delayEpoch) delay(100)
+            if (epoch != delayEpoch || !video.isPlaying) {
+                if (!addDelay) appliedDelaySeconds = 0
+                return
+            }
+        }
+        val startApplied = appliedDelaySeconds
+        val startedAtMs = now()
+        val step = ActiveDelayStep(isVideo, addDelay, seconds, startApplied, startedAtMs, epoch, auxGeneration)
+        activeDelayStep = step
+        try {
+            if (addDelay) {
+                if (!isVideo && !handle.isPlaying) {
+                    handle.setMuted(true)
+                    handle.setPaused(false)
+                    var wait = 0
+                    while (!handle.isPlaying && wait++ < 100) delay(100)
+                }
+                handle.setPaused(true)
+                for (i in seconds downTo 1) {
+                    update { it.copy(delayCountdown = i) }
+                    delay(1000)
+                }
+            } else {
+                update { it.copy(isAdjustingDelay = true) }
+                handle.setSpeed(2.0f)
+                if (!handle.isPlaying) handle.setPaused(false)
+                var wait = 0
+                while (!handle.isPlaying && wait++ < 100) delay(100)
+                repeat(seconds) { delay(1000) }
+            }
+        } finally {
+            if (activeDelayStep === step) activeDelayStep = null
+            update { it.copy(delayCountdown = null, isAdjustingDelay = false) }
+            if (step.epoch == delayEpoch) {
+                if (!isVideo) {
+                    if (step.auxGeneration == auxGeneration && _state.value.isAuxActive) {
+                        runCatching { handle.setSpeed(1.0f) }
+                        handle.setMuted(false)
+                        handle.setPaused(false)
+                    }
+                } else {
+                    runCatching { handle.setSpeed(1.0f) }
+                    handle.setPaused(false)
+                }
+                val elapsed = ((now() - startedAtMs) / 1000L).toInt().coerceIn(0, seconds)
+                appliedDelaySeconds = when {
+                    isVideo && addDelay -> startApplied - elapsed
+                    isVideo -> (startApplied + elapsed).coerceAtMost(0)
+                    addDelay -> startApplied + elapsed
+                    else -> (startApplied - elapsed).coerceAtLeast(0)
+                }
+                update { it.copy(appliedDelaySeconds = appliedDelaySeconds) }
+            }
+        }
+    }
+
+    private fun cancelDelayForAuxStop() {
+        val oldEpoch = delayEpoch
+        val step = activeDelayStep
+        delayEpoch++
+        delayJob?.cancel(); delayJob = null
+        activeDelayStep = null
+        auxGeneration++
+        update { it.copy(delayCountdown = null, isAdjustingDelay = false, appliedDelaySeconds = appliedDelaySeconds) }
+        if (step != null && step.epoch == oldEpoch) {
+            if (step.isVideo) {
+                val elapsed = ((now() - step.startedAtMs) / 1000L).toInt().coerceIn(0, step.seconds)
+                appliedDelaySeconds = if (step.addsDelay) step.startApplied - elapsed
+                else (step.startApplied + elapsed).coerceAtMost(0)
+                video.setSpeed(1f)
+                video.setPaused(false)
+            } else {
+                appliedDelaySeconds = appliedDelaySeconds.coerceAtMost(0)
+            }
+        } else if (appliedDelaySeconds > 0) {
+            appliedDelaySeconds = 0
+        }
+        update { it.copy(appliedDelaySeconds = appliedDelaySeconds) }
+    }
+
+    private fun resetDelayState() {
+        delayEpoch++
+        delayJob?.cancel(); delayJob = null
+        activeDelayStep = null
+        auxGeneration++
+        appliedDelaySeconds = 0
+        update {
+            it.copy(
+                delayCountdown = null, isAdjustingDelay = false, audioDelay = 0,
+                appliedDelaySeconds = 0
+            )
+        }
+        runCatching { video.setSpeed(1f) }
+        runCatching { aux.setSpeed(1f) }
+    }
+
+    fun release() {
+        openGeneration++
+        epgJob?.cancel()
+        watchdogJob?.cancel()
+        playbackPollerJob?.cancel()
+        audioTracksJob?.cancel()
+        delayJob?.cancel()
+        youtubeResolveJob?.cancel()
+        youtubeCheckJob?.cancel()
+        pendingAuxStartJob?.cancel()
+        aux.release()
+        video.release()
+    }
+}
