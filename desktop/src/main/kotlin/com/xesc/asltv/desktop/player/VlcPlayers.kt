@@ -113,6 +113,63 @@ class VideoEngine(
 
     /** Doble clic sobre el vídeo (per entrar/sortir de pantalla completa). */
     @Volatile var onDoubleClick: (() -> Unit)? = null
+    @Volatile private var mutedState = false
+    @Volatile private var savedTrackId: Int? = null
+    @Volatile private var savedTrackDescription: String? = null
+    @Volatile private var lastKnownPlayingTrackId: Int? = null
+    private val knownTrackDescriptions = java.util.concurrent.ConcurrentHashMap<Int, String>()
+
+    private fun trackDescription(p: MediaPlayer, id: Int): String? = runCatching {
+        p.audio().trackDescriptions()?.firstOrNull { it.id() == id }?.description()
+            ?: knownTrackDescriptions[id]
+    }.getOrNull()
+
+    /**
+     * El mute i el volum de libvlc són globals per procés i afecten també el
+     * reproductor auxiliar. Per silenciar només el vídeo es desactiva la seva
+     * pista d'àudio (track -1 = "Deshabilitar") i es restaura en desmutar.
+     */
+    private fun applyMute() {
+        val p = mp() ?: return
+        runCatching {
+            if (mutedState) {
+                val current = p.audio().track()
+                if (current >= 0) {
+                    // Només desem la pista triada la primera vegada; si VLC la torna a
+                    // activar sola mentre està silenciat, no volem sobreescriure-la.
+                    if (savedTrackId == null) {
+                        savedTrackId = current
+                        savedTrackDescription = trackDescription(p, current)
+                    }
+                    p.audio().setTrack(-1)
+                }
+            } else {
+                val available = p.audio().trackDescriptions()
+                    ?.filter { it.id() >= 0 }
+                    .orEmpty()
+                var current = p.audio().track()
+                if (current < 0) {
+                    val target = savedTrackId?.takeIf { id -> available.any { it.id() == id } }
+                        ?: savedTrackDescription?.let { desc -> available.firstOrNull { it.description() == desc }?.id() }
+                        ?: available.firstOrNull()?.id()
+                    if (target != null) {
+                        runCatching { p.audio().setTrack(target) }
+                        current = p.audio().track()
+                    }
+                }
+                if (current >= 0) lastKnownPlayingTrackId = current
+                savedTrackId = null
+                savedTrackDescription = null
+            }
+        }
+    }
+
+    private fun scheduleMuteRecheck(delayMs: Int = 450) {
+        javax.swing.Timer(delayMs) { ev ->
+            (ev.source as? javax.swing.Timer)?.stop()
+            applyMute()
+        }.apply { isRepeats = false; start() }
+    }
 
     fun getOrCreateComponent(): EmbeddedMediaPlayerComponent? {
         component?.let { return it }
@@ -120,6 +177,15 @@ class VideoEngine(
         return try {
             val c = EmbeddedMediaPlayerComponent(*VlcRuntime.factoryArgs())
             c.mediaPlayer().events().addMediaPlayerEventListener(object : MediaPlayerEventAdapter() {
+                override fun playing(mediaPlayer: MediaPlayer) {
+                    // La sortida d'àudio pot aparèixer després de play(): aplica el silenci quan ja hi és.
+                    applyMute()
+                    if (mutedState) scheduleMuteRecheck()
+                    if (!mutedState) {
+                        val cur = runCatching { mediaPlayer.audio().track() }.getOrDefault(-1)
+                        if (cur >= 0) lastKnownPlayingTrackId = cur
+                    }
+                }
                 override fun error(mediaPlayer: MediaPlayer) { onPlaybackError("Error de reproducció del vídeo") }
                 override fun finished(mediaPlayer: MediaPlayer) { onEnded() }
             })
@@ -176,8 +242,15 @@ class VideoEngine(
 
     private fun doPlay(url: String) {
         val p = mp() ?: return
+        savedTrackId = null
+        savedTrackDescription = null
+        lastKnownPlayingTrackId = null
         runCatching { p.media().play(url) }
             .onFailure { onPlaybackError("No s'ha pogut obrir el vídeo: ${it.message}") }
+        applyMute()
+        // Torna a aplicar el silenci quan la sortida d'àudio ja és activa.
+        scheduleMuteRecheck(350)
+        scheduleMuteRecheck(1200)
     }
 
     override fun stop() {
@@ -186,7 +259,19 @@ class VideoEngine(
     }
     override fun setPaused(paused: Boolean) { runCatching { mp()?.controls()?.setPause(paused) } }
     override fun setSpeed(speed: Float) { runCatching { mp()?.controls()?.setRate(speed) } }
-    override fun setMuted(muted: Boolean) { runCatching { mp()?.audio()?.setMute(muted) } }
+    override fun setMuted(muted: Boolean) {
+        val changed = mutedState != muted
+        mutedState = muted
+        if (muted && changed) {
+            savedTrackId = null
+            savedTrackDescription = null
+        }
+        applyMute()
+        if (muted && changed) {
+            scheduleMuteRecheck(450)
+            scheduleMuteRecheck(1300)
+        }
+    }
 
     override val isPlaying: Boolean
         get() = runCatching { mp()?.status()?.isPlaying == true }.getOrDefault(false)
@@ -203,11 +288,36 @@ class VideoEngine(
         // L'id -1 de VLC és "Deshabilitar": no és una pista seleccionable.
         mp()?.audio()?.trackDescriptions()
             ?.filter { it.id() >= 0 }
-            ?.map { it.id() to (it.description() ?: "Pista ${it.id()}") }
+            ?.map { desc ->
+                val label = desc.description() ?: "Pista ${desc.id()}"
+                knownTrackDescriptions[desc.id()] = label
+                desc.id() to label
+            }
             .orEmpty()
     }.getOrDefault(emptyList())
 
-    fun setAudioTrack(id: Int) { runCatching { mp()?.audio()?.setTrack(id) } }
+    /** Pista d'àudio activa (o la que es restaurarà si el vídeo està silenciat). */
+    fun currentAudioTrackId(): Int = runCatching {
+        mp()?.audio()?.track()?.takeIf { it >= 0 } ?: savedTrackId ?: lastKnownPlayingTrackId ?: -1
+    }.getOrDefault(-1)
+
+    fun setAudioTrack(id: Int) {
+        val p = mp() ?: return
+        // VLC renumera les pistes quan es desactiva i es torna a activar la sortida;
+        // resolem l'id pel nom de la pista si l'original ja no existeix.
+        val available = runCatching { p.audio().trackDescriptions()?.filter { it.id() >= 0 }.orEmpty() }.getOrDefault(emptyList())
+        val resolved = available.firstOrNull { it.id() == id }
+            ?: knownTrackDescriptions[id]?.let { desc -> available.firstOrNull { it.description() == desc } }
+        val targetId = resolved?.id() ?: id
+        val targetDesc = resolved?.description() ?: knownTrackDescriptions[id] ?: trackDescription(p, id)
+        savedTrackId = targetId
+        savedTrackDescription = targetDesc
+        if (!mutedState) {
+            runCatching { p.audio().setTrack(targetId) }
+            savedTrackId = null
+            savedTrackDescription = null
+        }
+    }
 
     fun release() {
         runCatching { component?.release() }
@@ -223,6 +333,39 @@ class AuxEngine(
     private var player: MediaPlayer? = null
 
     @Volatile private var currentUrl: String? = null
+    @Volatile private var mutedState = false
+    @Volatile private var savedTrackId: Int? = null
+    @Volatile private var savedTrackDescription: String? = null
+
+    /** Silencia l'auxiliar desactivant la seva pista d'àudio (mute/volum de libvlc són globals). */
+    private fun applyMute() {
+        val p = player ?: return
+        runCatching {
+            if (mutedState) {
+                val current = p.audio().track()
+                if (current >= 0) {
+                    if (savedTrackId == null) {
+                        savedTrackId = current
+                        savedTrackDescription = p.audio().trackDescriptions()
+                            ?.firstOrNull { it.id() == current }?.description()
+                    }
+                    p.audio().setTrack(-1)
+                }
+            } else {
+                val available = p.audio().trackDescriptions()
+                    ?.filter { it.id() >= 0 }
+                    .orEmpty()
+                if (p.audio().track() < 0) {
+                    val target = savedTrackId?.takeIf { id -> available.any { it.id() == id } }
+                        ?: savedTrackDescription?.let { desc -> available.firstOrNull { it.description() == desc }?.id() }
+                        ?: available.firstOrNull()?.id()
+                    if (target != null) runCatching { p.audio().setTrack(target) }
+                }
+                savedTrackId = null
+                savedTrackDescription = null
+            }
+        }
+    }
 
     private fun ensurePlayer(): MediaPlayer? {
         player?.let { return it }
@@ -232,6 +375,7 @@ class AuxEngine(
             val p = f.mediaPlayers().newMediaPlayer()
             p.events().addMediaPlayerEventListener(object : MediaPlayerEventAdapter() {
                 override fun playing(mediaPlayer: MediaPlayer) {
+                    applyMute()
                     Log.i("AuxVLC", "Àudio reproduint-se: ${currentUrl?.take(120)}")
                 }
                 override fun error(mediaPlayer: MediaPlayer) {
@@ -244,6 +388,7 @@ class AuxEngine(
             })
             factory = f
             player = p
+            applyMute()
             p
         } catch (e: Throwable) {
             Log.e("VLC", "No s'ha pogut crear el reproductor d'àudio: ${e.message}", e)
@@ -253,7 +398,10 @@ class AuxEngine(
 
     override fun playUrl(url: String) {
         currentUrl = url
+        savedTrackId = null
+        savedTrackDescription = null
         val p = ensurePlayer() ?: return
+        if (!mutedState) applyMute()
         Log.i("AuxVLC", "Obrint àudio: ${url.take(160)}")
         runCatching { p.media().play(url) }
             .onFailure {
@@ -268,7 +416,15 @@ class AuxEngine(
 
     override fun setPaused(paused: Boolean) { runCatching { player?.controls()?.setPause(paused) } }
     override fun setSpeed(speed: Float) { runCatching { player?.controls()?.setRate(speed) } }
-    override fun setMuted(muted: Boolean) { runCatching { player?.audio()?.setMute(muted) } }
+    override fun setMuted(muted: Boolean) {
+        val changed = mutedState != muted
+        mutedState = muted
+        if (muted && changed) {
+            savedTrackId = null
+            savedTrackDescription = null
+        }
+        applyMute()
+    }
 
     override val isPlaying: Boolean
         get() = runCatching { player?.status()?.isPlaying == true }.getOrDefault(false)
@@ -278,6 +434,9 @@ class AuxEngine(
     /** Allibera el reproductor per tornar-lo a crear net (p. ex. després d'un error de xarxa). */
     fun reset() {
         currentUrl = null
+        mutedState = false
+        savedTrackId = null
+        savedTrackDescription = null
         runCatching { player?.controls()?.stop() }
         runCatching { player?.release() }
         runCatching { factory?.release() }

@@ -26,7 +26,11 @@ aplicació.
   automàticament. Els directes HLS (ràdios HLS i YouTube) passen per un
   **proxy local amb time-shift** perquè el retard positiu es mantingui encara
   que VLC, en reprendre, tornaria al directe; el retard negatiu fa una pausa
-  del vídeo i la recuperació es fa a 2x.
+  del vídeo i la recuperació es fa a 2x. En entrar o tornar a un canal el
+  retard comença sempre a 0 i es recupera l'àudio del vídeo; el perfil
+  d'àudio/retard guardat només s'aplica si es prem **Aplicar** a l'avís que
+  apareix a sota. El vídeo se silencia desactivant-ne la pista d'àudio (no amb
+  el mute global de libVLC), perquè la ràdio o YouTube sonin independentment.
 - **EPG XMLTV:** fitxers `.xml` i `.xml.gz`, programa actual i següent a la
   llista de canals i al reproductor, amb `epghora`, redirecció ES2→ES1 i SQLite.
 - **Motor AceStream integrat:** detecta un motor extern a `127.0.0.1:6878` o
@@ -131,7 +135,7 @@ s'executa si `desktop/runtime/vlc/libvlc.dll` existeix.
   binaris `outpace.exe`, `wireproxy.exe` i VLC portable dins
   `app\resources\bin` i `app\resources\vlc`.
 - `packageMsi` / `packageExe` generen l'instal·lador amb tot inclòs
-  (`build\compose\binaries\main\msi\ASLTV-1.0.3.msi`) i requereixen WiX
+  (`build\compose\binaries\main\msi\ASLTV-1.0.4.msi`) i requereixen WiX
   Toolset (el plugin de Compose el descarrega sol).
 
 Si empaquetes sense haver executat abans `scripts\fetch-binaries.ps1`, pots

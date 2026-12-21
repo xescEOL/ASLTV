@@ -175,6 +175,11 @@ class PlayerController(
         val generation = ++openGeneration
         videoErrorRetries = 0
         videoRetryJob?.cancel()
+        // Cada entrada al canal comença neta: sense àudio auxiliar ni retard heretats.
+        // El retard guardat només s'aplica si l'usuari prem expressament "Aplicar" al avís.
+        stopAuxAudio(restoreVideo = true)
+        resetDelayState()
+        auxRetryCount = 0
         Log.i(TAG, "Obrint canal '${target.name}': ${target.url}")
         currentChannelKey = target.channelKey
         currentChannelName = target.name
@@ -188,6 +193,12 @@ class PlayerController(
                 signalNumber = target.signalNumber,
                 savedAudioPrompt = null,
                 epgInfo = null,
+                isAuxActive = false,
+                isAuxLoading = false,
+                auxError = null,
+                activeRadioName = null,
+                audioDelay = 0,
+                appliedDelaySeconds = 0,
                 showAudioSelector = false,
                 showDelaySelector = false,
                 playlistChannels = emptyList(),
@@ -476,7 +487,10 @@ class PlayerController(
                 if (generation != openGeneration) return@launch
                 val tracks = video.audioTracks()
                 if (tracks.isNotEmpty()) {
-                    if (defaultTrackId == null) defaultTrackId = tracks.first().first
+                    if (defaultTrackId == null) {
+                        val activeId = video.currentAudioTrackId()
+                        defaultTrackId = tracks.firstOrNull { it.first == activeId }?.first ?: tracks.first().first
+                    }
                     if (_state.value.videoTracks != tracks) {
                         update { it.copy(videoTracks = tracks, selectedTrackId = defaultTrackId) }
                         rebuildAudioOptions()
@@ -551,7 +565,7 @@ class PlayerController(
     fun selectAudioOption(option: AudioOption) {
         val selectionGeneration = ++audioSelectionGeneration
         when (option) {
-            is AudioOption.StopAux -> switchToVideoAudio(defaultTrackId)
+            is AudioOption.StopAux -> switchToVideoAudio(null)
             is AudioOption.VideoTrack -> switchToVideoAudio(option.trackId)
             is AudioOption.ExternalRadio -> {
                 val station = option.station
@@ -567,34 +581,35 @@ class PlayerController(
                     update { it.copy(showDelaySelector = true, showAudioSelector = false) }
                     return
                 }
-                scope.launch {
-                    val savedDelay = runCatching { settingsRepository.getYouTubeDelay(radio.sourceId) }.getOrDefault(0)
-                    if (selectionGeneration != audioSelectionGeneration) return@launch
-                    startYouTubeRadio(
-                        sourceId = radio.sourceId,
-                        sourceName = radio.name,
-                        channelUrl = radio.channelUrl,
-                        videoUrl = radio.videoUrl,
-                        delaySeconds = savedDelay,
-                        showDelaySelector = true,
-                        saveProfile = true
-                    )
-                }
+                // El retard d'un directe de YouTube no es recupera automàticament en triar-lo:
+                // només s'aplica el retard desat si es prem "Aplicar" a l'avís d'àudio recordat.
+                startYouTubeRadio(
+                    sourceId = radio.sourceId,
+                    sourceName = radio.name,
+                    channelUrl = radio.channelUrl,
+                    videoUrl = radio.videoUrl,
+                    delaySeconds = 0,
+                    showDelaySelector = true,
+                    saveProfile = true
+                )
             }
         }
     }
 
     private fun switchToVideoAudio(trackId: Int?) {
-        stopAuxAudio()
+        stopAuxAudio(restoreVideo = false)
+        // Si s'ha triat una pista concreta, es desa abans de desmutar perquè el vídeo
+        // restauri exactament aquesta; amb StopAux es restaura la pista que sonava abans.
+        if (trackId != null) video.setAudioTrack(trackId)
+        video.setMuted(false)
+        val activeTrackId = video.currentAudioTrackId().takeIf { it >= 0 } ?: trackId ?: defaultTrackId
         update {
             it.copy(
                 auxError = null, isAuxActive = false, showDelaySelector = false,
                 activeRadioName = null, showAudioSelector = false,
-                selectedTrackId = trackId
+                selectedTrackId = activeTrackId
             )
         }
-        video.setMuted(false)
-        if (trackId != null) video.setAudioTrack(trackId)
         rebuildAudioOptions()
     }
 
@@ -655,7 +670,7 @@ class PlayerController(
         saveProfile: Boolean
     ) {
         Log.i(TAG, "Ràdio externa seleccionada: '$stationName' ($stationUrl) retard=${delaySeconds}s")
-        stopAuxAudio()
+        stopAuxAudio(restoreVideo = false)
         update { it.copy(auxError = null) }
         currentAuxType = AuxType.EXTERNAL
         currentAuxYouTubeId = null
@@ -687,7 +702,7 @@ class PlayerController(
         saveProfile: Boolean
     ) {
         Log.i(TAG, "Ràdio YouTube seleccionada: '$sourceName' ($sourceId) retard=${delaySeconds}s")
-        stopAuxAudio()
+        stopAuxAudio(restoreVideo = false)
         update { it.copy(auxError = null) }
         currentAuxType = AuxType.YOUTUBE
         currentAuxYouTubeId = sourceId
@@ -844,12 +859,11 @@ class PlayerController(
         scope.launch { runCatching { settingsRepository.saveAudioProfile(profile) } }
     }
 
-    private fun stopAuxAudio() {
+    private fun stopAuxAudio(restoreVideo: Boolean = true) {
         youtubeResolveJob?.cancel(); youtubeResolveJob = null
         cancelPendingAuxStart()
         cancelDelayForAuxStop()
         stopHlsProxy()
-        update { it.copy(isAuxLoading = false) }
         auxRetryCount = 0
         currentAuxType = AuxType.NONE
         currentAuxYouTubeId = null
@@ -857,10 +871,11 @@ class PlayerController(
         currentAuxChannelUrl = null
         currentAuxSourceName = null
         currentAuxUrl = null
-        update { it.copy(activeRadioName = null) }
+        update { it.copy(isAuxLoading = false, isAuxActive = false, activeRadioName = null) }
         aux.setSpeed(1f)
         aux.setMuted(false)
         aux.stop()
+        if (restoreVideo) video.setMuted(false)
     }
 
     private fun handleAuxPlaybackError() {
@@ -1184,6 +1199,7 @@ class PlayerController(
         activeDelayStep = null
         auxGeneration++
         appliedDelaySeconds = 0
+        regularAudioDelay = 0
         update {
             it.copy(
                 delayCountdown = null, isAdjustingDelay = false, audioDelay = 0,
