@@ -482,20 +482,27 @@ class PlayerController(
             }
         }
         audioTracksJob = scope.launch {
-            repeat(20) {
+            // VLC renumera les pistes en desactivar-les i tornar-les a activar; refresquem
+            // la llista periòdicament perquè la pista seleccionada segueixi sent la correcta.
+            while (isActive && generation == openGeneration) {
                 delay(1500)
                 if (generation != openGeneration) return@launch
                 val tracks = video.audioTracks()
-                if (tracks.isNotEmpty()) {
-                    if (defaultTrackId == null) {
-                        val activeId = video.currentAudioTrackId()
-                        defaultTrackId = tracks.firstOrNull { it.first == activeId }?.first ?: tracks.first().first
-                    }
-                    if (_state.value.videoTracks != tracks) {
-                        update { it.copy(videoTracks = tracks, selectedTrackId = defaultTrackId) }
-                        rebuildAudioOptions()
-                    }
-                    return@launch
+                if (tracks.isEmpty()) continue
+                if (defaultTrackId == null) {
+                    val activeId = video.currentAudioTrackId()
+                    defaultTrackId = tracks.firstOrNull { it.first == activeId }?.first ?: tracks.first().first
+                }
+                val current = _state.value
+                val activeId = video.currentAudioTrackId()
+                val selected = when {
+                    current.isAuxActive -> current.selectedTrackId ?: defaultTrackId
+                    tracks.any { it.first == activeId } -> activeId
+                    else -> current.selectedTrackId?.takeIf { id -> tracks.any { it.first == id } } ?: defaultTrackId
+                }
+                if (current.videoTracks != tracks || current.selectedTrackId != selected) {
+                    update { it.copy(videoTracks = tracks, selectedTrackId = selected) }
+                    rebuildAudioOptions()
                 }
             }
         }

@@ -467,7 +467,7 @@ private fun SystemInfoCard() {
         Spacer(Modifier.height(10.dp))
         CardBox(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                MutedText("ASLTV per a Windows · versió 1.0.4 · Windows 10/11 x64")
+                MutedText("ASLTV per a Windows · versió 1.0.5 · Windows 10/11 x64")
                 MutedText("Carpeta de dades: ${AppPaths.dataDir.absolutePath}", maxLines = 2)
                 MutedText("Registre: ${com.xesc.asltv.desktop.util.Log.logFile().absolutePath}", maxLines = 2)
                 val outpace = BinaryResolver.find("outpace.exe")

@@ -31,6 +31,10 @@ aplicació.
   d'àudio/retard guardat només s'aplica si es prem **Aplicar** a l'avís que
   apareix a sota. El vídeo se silencia desactivant-ne la pista d'àudio (no amb
   el mute global de libVLC), perquè la ràdio o YouTube sonin independentment.
+  En arrencar es desmunta explícitament la sessió d'àudio de Windows de
+  l'aplicació (el mesclador de volum recorda el mute per aplicació entre
+  execucions) i les pistes d'àudio es refresquen periòdicament perquè VLC en
+  renumera els identificadors en reactivar-les.
 - **EPG XMLTV:** fitxers `.xml` i `.xml.gz`, programa actual i següent a la
   llista de canals i al reproductor, amb `epghora`, redirecció ES2→ES1 i SQLite.
 - **Motor AceStream integrat:** detecta un motor extern a `127.0.0.1:6878` o
@@ -135,7 +139,7 @@ s'executa si `desktop/runtime/vlc/libvlc.dll` existeix.
   binaris `outpace.exe`, `wireproxy.exe` i VLC portable dins
   `app\resources\bin` i `app\resources\vlc`.
 - `packageMsi` / `packageExe` generen l'instal·lador amb tot inclòs
-  (`build\compose\binaries\main\msi\ASLTV-1.0.4.msi`) i requereixen WiX
+  (`build\compose\binaries\main\msi\ASLTV-1.0.5.msi`) i requereixen WiX
   Toolset (el plugin de Compose el descarrega sol).
 
 Si empaquetes sense haver executat abans `scripts\fetch-binaries.ps1`, pots

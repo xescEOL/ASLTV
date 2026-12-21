@@ -10,6 +10,15 @@ import uk.co.caprica.vlcj.player.base.MediaPlayerEventAdapter
 import uk.co.caprica.vlcj.player.component.EmbeddedMediaPlayerComponent
 import java.io.File
 
+/** VLC retorna alguns textos en UTF-8 que JNA llegeix com a Latin-1; els desem correctament. */
+private fun fixVlcText(value: String): String {
+    if (!value.contains('\u00C3') && !value.contains('\u00C2')) return value
+    return runCatching {
+        val decoded = String(value.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8)
+        if (decoded.contains('\uFFFD')) value else decoded
+    }.getOrDefault(value)
+}
+
 /**
  * Localitza libVLC: primer VLC portable dins del runtime de l'app
  * (runtime/vlc, %LOCALAPPDATA%/ASLTV/vlc o VLC_HOME) i si no, una instal·lació del sistema.
@@ -132,6 +141,10 @@ class VideoEngine(
     private fun applyMute() {
         val p = mp() ?: return
         runCatching {
+            // Windows recorda el mute per aplicació al mesclador de volum: si una versió
+            // anterior va deixar l'app silenciada, cal desmutar la sessió en arrencar.
+            // Mai no fem servir el mute global de libvlc (silenciaria també l'auxiliar).
+            runCatching { p.audio().setMute(false) }
             if (mutedState) {
                 val current = p.audio().track()
                 if (current >= 0) {
@@ -289,9 +302,11 @@ class VideoEngine(
         mp()?.audio()?.trackDescriptions()
             ?.filter { it.id() >= 0 }
             ?.map { desc ->
-                val label = desc.description() ?: "Pista ${desc.id()}"
-                knownTrackDescriptions[desc.id()] = label
-                desc.id() to label
+                val raw = desc.description() ?: "Pista ${desc.id()}"
+                // Guardem la descripció original per resoldre canvis d'id de VLC,
+                // però a la interfície mostrem el text ben descodificat.
+                knownTrackDescriptions[desc.id()] = raw
+                desc.id() to fixVlcText(raw)
             }
             .orEmpty()
     }.getOrDefault(emptyList())
@@ -341,6 +356,8 @@ class AuxEngine(
     private fun applyMute() {
         val p = player ?: return
         runCatching {
+            // Desmunta també el mute persistent de Windows per a l'aplicació.
+            runCatching { p.audio().setMute(false) }
             if (mutedState) {
                 val current = p.audio().track()
                 if (current >= 0) {

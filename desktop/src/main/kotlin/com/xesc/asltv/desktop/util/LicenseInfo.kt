@@ -8,7 +8,7 @@ object LicenseInfo {
     const val VLCJ_SOURCE_URL = "https://github.com/caprica/vlcj"
 
     const val SUMMARY = """
-ASLTV per a Windows 1.0.4
+ASLTV per a Windows 1.0.5
 Llicència: GNU Affero General Public License v3.0 o posterior.
 Codi font: $ASLTV_SOURCE_URL
 
