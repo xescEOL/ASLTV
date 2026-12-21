@@ -1066,9 +1066,10 @@ class PlayerController(
                 return
             }
             Log.i(TAG, "Retard HLS: aplicat=${appliedDelaySeconds}s objectiu=${target}s (proxy=${proxy.currentDelay()}s)")
+            // Mateixa mecànica que les ràdios: pausa enrere per afegir retard i 2x per recuperar-lo.
+            if (plan.audioCatchUpSeconds > 0) runHlsAudioCatchUpStep(proxy, target, plan.audioCatchUpSeconds)
             if (plan.videoCatchUpSeconds > 0) runDelayStep(true, false, plan.videoCatchUpSeconds)
-            if (plan.audioCatchUpSeconds > 0) applyHlsProxyDelay(proxy, target)
-            if (plan.audioPauseSeconds > 0) applyHlsProxyDelay(proxy, target)
+            if (plan.audioPauseSeconds > 0) runHlsAudioPauseStep(proxy, target, plan.audioPauseSeconds)
             if (plan.videoPauseSeconds > 0) runDelayStep(true, true, plan.videoPauseSeconds)
             appliedDelaySeconds = if (target >= 0) proxy.currentDelay() else target
             update { it.copy(appliedDelaySeconds = appliedDelaySeconds) }
@@ -1127,12 +1128,103 @@ class PlayerController(
             if (_state.value.isAuxActive && currentAuxType != AuxType.NONE && hlsProxy === proxy) {
                 aux.setSpeed(1f)
                 aux.setMuted(false)
+                aux.setPaused(false)
                 // URL amb nonce nou perquè VLC recarregui la playlist local des del punt endarrerit.
                 aux.playUrl(proxy.localPlaylistUrl(nextPlaylistNonce()))
                 Log.i(TAG, "Retard HLS aplicat: ${effective}s (playlist local recarregada)")
             }
         } finally {
             if (epoch == delayEpoch) update { it.copy(delayCountdown = null, isAdjustingDelay = false) }
+        }
+    }
+
+    /** Afegir retard positiu a l'àudio HLS: pausa l'àudio els segons indicats, com a les ràdios. */
+    private suspend fun runHlsAudioPauseStep(proxy: HlsTimeShiftProxy, target: Int, seconds: Int) {
+        if (seconds <= 0) return
+        val epoch = delayEpoch
+        val generation = auxGeneration
+        if (!_state.value.isAuxActive) return
+        Log.i(TAG, "Retard HLS pas: àudio pausa +${seconds}s (objectiu ${target}s)")
+        var completed = false
+        try {
+            aux.setSpeed(1f)
+            aux.setPaused(true)
+            for (i in seconds downTo 1) {
+                if (epoch != delayEpoch) return
+                update { it.copy(delayCountdown = i) }
+                delay(1000)
+            }
+            if (epoch != delayEpoch || generation != auxGeneration || !_state.value.isAuxActive || hlsProxy !== proxy) return
+            applyHlsProxyDelay(proxy, target)
+            completed = true
+        } finally {
+            if (epoch == delayEpoch) {
+                update { it.copy(delayCountdown = null) }
+                if (!completed && generation == auxGeneration && _state.value.isAuxActive) {
+                    // Cancel·lat durant el compte enrere: reprèn l'àudio amb el retard anterior.
+                    runCatching { aux.setSpeed(1f) }
+                    runCatching { aux.setPaused(false) }
+                }
+            }
+        }
+    }
+
+    /** Recuperar retard positiu a l'àudio HLS: el reprodueix a 2x els segons indicats, com a les ràdios. */
+    private suspend fun runHlsAudioCatchUpStep(proxy: HlsTimeShiftProxy, target: Int, seconds: Int) {
+        if (seconds <= 0) return
+        val epoch = delayEpoch
+        val generation = auxGeneration
+        if (!_state.value.isAuxActive) {
+            appliedDelaySeconds = target.coerceAtLeast(0)
+            return
+        }
+        var wait = 0
+        while (!aux.isPlaying && wait++ < 100 && epoch == delayEpoch) delay(100)
+        if (epoch != delayEpoch) return
+        if (!aux.isPlaying) {
+            proxy.setDelay(target.coerceAtLeast(0))
+            return
+        }
+        val startApplied = appliedDelaySeconds.coerceAtLeast(0)
+        val proxyTarget = target.coerceAtLeast(0)
+        val startedAtMs = now()
+        val durationMs = seconds * 1000L
+        Log.i(TAG, "Retard HLS pas: àudio recuperació ${seconds}s a 2x (objectiu ${target}s)")
+        update { it.copy(isAdjustingDelay = true) }
+        try {
+            aux.setSpeed(2.0f)
+            while (true) {
+                val elapsedMs = now() - startedAtMs
+                if (elapsedMs >= durationMs) break
+                val fraction = elapsedMs.toDouble() / durationMs
+                val currentProxyDelay = kotlin.math.round(
+                    startApplied - (startApplied - proxyTarget) * fraction
+                ).toInt().coerceIn(proxyTarget, startApplied)
+                if (proxy.currentDelay() != currentProxyDelay) proxy.setDelay(currentProxyDelay)
+                delay(200)
+            }
+        } finally {
+            val elapsedMs = (now() - startedAtMs).coerceIn(0, durationMs)
+            val actualDelay = if (elapsedMs >= durationMs) {
+                proxyTarget
+            } else {
+                val fraction = elapsedMs.toDouble() / durationMs
+                kotlin.math.round(startApplied - (startApplied - proxyTarget) * fraction)
+                    .toInt().coerceIn(proxyTarget, startApplied)
+            }
+            if (epoch == delayEpoch) {
+                proxy.setDelay(actualDelay)
+                if (generation == auxGeneration && _state.value.isAuxActive) {
+                    runCatching { aux.setSpeed(1.0f) }
+                }
+                appliedDelaySeconds = actualDelay
+                update {
+                    it.copy(
+                        isAdjustingDelay = false, delayCountdown = null,
+                        appliedDelaySeconds = appliedDelaySeconds
+                    )
+                }
+            }
         }
     }
 
